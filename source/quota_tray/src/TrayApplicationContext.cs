@@ -19,7 +19,8 @@ namespace CodexQuotaTray
         private readonly Timer _taskTimer;
         private readonly NotifyIcon _notifyIcon;
         private readonly QuotaPopupForm _popup;
-        private readonly TaskbarWidgetForm _widget;
+        private TaskbarWidgetForm _widget;
+        private int _widgetRecreationCount;
         private readonly Timer _refreshTimer;
         private readonly Timer _widgetGuardTimer;
         private readonly Timer _notificationTimer;
@@ -62,12 +63,9 @@ namespace CodexQuotaTray
             _popup.SettingsChanged += delegate { ApplySettingsChange(); };
             _popup.UpdateCheckRequested += delegate { CheckForUpdates(); };
 
-            _widget = new TaskbarWidgetForm();
+            _widget = CreateWidget();
             _popup.VisibleChanged += delegate { UpdateHoverSuppression(); };
-            _widget.ApplySettings(_settings);
             _lastTrayAnchor = new Rectangle(Cursor.Position.X - 1, Cursor.Position.Y - 1, 3, 3);
-            _widget.QuotaClicked += delegate { AcknowledgeCompletionReminder(); TogglePopup(_widget.GetAnchorBounds()); };
-            _widget.TaskStatusClicked += delegate { ShowRecentChats(); };
 
             var menu = _contextMenu = new ThemedContextMenu(_settings, true);
             menu.VisibleChanged += delegate { UpdateHoverSuppression(); };
@@ -120,6 +118,7 @@ namespace CodexQuotaTray
             _widgetGuardTimer = new Timer { Interval = 1000 };
             _widgetGuardTimer.Tick += delegate
             {
+                EnsureWidgetAvailable();
                 if (_settings.WidgetVisible) _widget.EnsureOnTop();
                 var systemLight = ThemePalette.SystemUsesLightAppearance();
                 if (string.Equals(_settings.AppearanceMode, "system", StringComparison.OrdinalIgnoreCase) &&
@@ -145,13 +144,56 @@ namespace CodexQuotaTray
             _sessionTimer = new Timer { Interval = 1000 };
             _sessionTimer.Tick += delegate
             {
+                EnsureWidgetAvailable();
                 _popup.ApplySession(CompanionBridge.ReadSession(_runId));
-                CompanionBridge.PublishFrontend(_runId, _lastResult, _widget.Visible, _popup.Visible, _taskStatus, _settings.TaskStatusEnabled);
+                CompanionBridge.PublishFrontend(_runId, _lastResult, _widget.ActualVisible, _popup.Visible, _taskStatus, _settings.TaskStatusEnabled,
+                    _widget.DisplayState(_widgetRecreationCount));
             };
             _sessionTimer.Start();
             RefreshInBackground();
             _widget.SetVisible(_settings.WidgetVisible);
             PollTaskStatus();
+        }
+
+        private TaskbarWidgetForm CreateWidget()
+        {
+            var widget = new TaskbarWidgetForm();
+            widget.ApplySettings(_settings);
+            widget.ApplyTaskStatus(_taskStatus);
+            if (_lastResult != null) widget.ApplyResult(_lastResult);
+            if (_contextMenu != null) widget.ContextMenuStrip = _contextMenu;
+            widget.QuotaClicked += delegate { AcknowledgeCompletionReminder(); TogglePopup(_widget.GetAnchorBounds()); };
+            widget.TaskStatusClicked += delegate { ShowRecentChats(); };
+            widget.DisplaySuppressed += delegate
+            {
+                _popup.Hide();
+                if (_taskMenu != null) _taskMenu.Close();
+                if (_contextMenu != null) _contextMenu.Close();
+            };
+            return widget;
+        }
+
+        internal static bool RestoreWidget(ref TaskbarWidgetForm widget, Func<TaskbarWidgetForm> create)
+        {
+            if (widget == null || widget.IsDisposed)
+            {
+                widget = create();
+                widget.RestoreNativeWindow();
+                return true;
+            }
+            widget.RestoreNativeWindow();
+            return false;
+        }
+
+        private void EnsureWidgetAvailable()
+        {
+            if (RestoreWidget(ref _widget, CreateWidget))
+            {
+                _widgetRecreationCount++;
+                if (_taskMenu != null) _taskMenu.Close();
+                UpdateHoverSuppression();
+            }
+            _widget.SetVisible(_settings.WidgetVisible);
         }
 
         private void PollTaskStatus()

@@ -28,7 +28,9 @@ EVENT = re.compile(r'^\S+\s+info\s+(?:'
                    r'\[electron-message-handler\] IAB_LIFECYCLE received browser sidebar owner sync(?:\s|$)|'
                    r'\[window-manager\] window main frame finished load(?:\s|$))')
 RENDERER_EVENT = re.compile(r'^\S+\s+(?:debug|info|warning|error)\s+'
-                            r'\[electron-message-handler\] Request (?:failed|completed)(?:\s|$)')
+                            r'\[electron-message-handler\] (?:Request (?:failed|completed)|'
+                            r'chatgpt_pubsub_transport_opened|chatgpt_pubsub_topic_subscribed|'
+                            r'pages_update_reconcile_started)(?:\s|$)')
 RENDERER_FIELDS = {'rendererWebContentsId', 'rendererWindowId', 'rendererWindowAppearance',
                    'rendererWindowVisible', 'rendererWindowFocused'}
 LOG_FIELD = re.compile(r'([A-Za-z][A-Za-z0-9]*)=')
@@ -47,8 +49,10 @@ def renderer_identity(line: str) -> tuple | None:
     The desktop's log-message handler adds getRendererWindowLogFields(sender)
     after the renderer's safe fields. Its window ID and appearance come from
     BrowserWindow.fromWebContents(sender) and the window manager's own map.
-    Limit this fallback to the known request lifecycle messages; quoted error
-    data and unrelated log sources cannot provide window identity.
+    Startup/load logs can rotate away while the desktop stays open for days.
+    Routine connection/reconcile events carry the same main-process metadata
+    even when no request fails. Limit this fallback to known lifecycle events;
+    quoted error data and unrelated log sources cannot provide window identity.
     """
     event = RENDERER_EVENT.match(line)
     timestamp = event_timestamp(line) if event else None
@@ -201,7 +205,7 @@ class Routes:
                 if len(state['pending']) > 1024 * 1024:
                     state['pending'] = b''
                 for part in parts:
-                    if (b'[electron-message-handler] Request ' in part
+                    if (b'[electron-message-handler] ' in part
                             and b'rendererWindowAppearance=' in part):
                         identity = renderer_identity(part.decode('utf-8', 'replace'))
                         if identity is not None:

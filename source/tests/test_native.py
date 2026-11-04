@@ -82,6 +82,41 @@ class RoutesTests(unittest.TestCase):
         r=Routes(1,CREATED,[]);r.consume(route())
         r.consume(renderer().replace('error [','debug [').replace('Request failed','Request completed'))
         self.assertEqual(r.for_appearance('primary')['route'],'/local/'+FIRST)
+    def test_routine_renderer_events_recover_rotated_startup_identity(self):
+        for event in ('chatgpt_pubsub_transport_opened', 'chatgpt_pubsub_topic_subscribed',
+                      'pages_update_reconcile_started'):
+            with self.subTest(event=event):
+                line=renderer().replace('error [','info [').replace('Request failed',event)
+                r=Routes(1,CREATED,[]);r.consume(route());r.consume(line)
+                self.assertEqual(r.for_appearance('primary')['route'],'/local/'+FIRST)
+                self.assertEqual(r.appearances[1][1],'primary')
+                first=r.appearances[1]
+                r.consume(line.replace('00:00:03.000Z','00:00:04.000Z'))
+                self.assertEqual(r.appearances[1],first)
+    def test_routine_renderer_events_pass_incremental_reader(self):
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/'route.log'
+            line=renderer().replace('Request failed','pages_update_reconcile_started')
+            f.write_text(route()+line)
+            r=Routes(101,CREATED,[]);r.files[f]={'offset':0,'pending':b''};r.refresh()
+            self.assertTrue(r.caught_up)
+            self.assertEqual(r.for_appearance('primary')['route'],'/local/'+FIRST)
+    def test_routine_renderer_events_keep_route_and_identity_evidence_separate(self):
+        line=renderer().replace('Request failed','pages_update_reconcile_started')
+        r=Routes(1,CREATED,[]);r.consume(line)
+        self.assertIsNone(r.for_appearance('primary'))
+        self.assertFalse(r.routes)
+        for invalid in (line.replace('[electron-message-handler]','[other]'),
+                        line.replace('pages_update_reconcile_started','unknown_event'),
+                        line.replace('pages_update_reconcile_started','quoted pages_update_reconcile_started'),
+                        line.replace('rendererWindowFocused=true ',''),
+                        line.replace('rendererWindowId=1','rendererWindowId=1 rendererWindowId=2')):
+            with self.subTest(line=invalid):
+                r=Routes(1,CREATED,[]);r.consume(route());r.consume(invalid)
+                self.assertFalse(r.appearances)
+                self.assertIsNone(r.for_appearance('primary'))
+        r=Routes(1,CREATED+5,[]);r.consume(line)
+        self.assertFalse(r.appearances)
     def test_untrusted_or_incomplete_renderer_metadata_cannot_supply_identity(self):
         valid=renderer()
         invalid=[valid.replace('[electron-message-handler]','[other]'),

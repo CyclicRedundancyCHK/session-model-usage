@@ -21,9 +21,37 @@ internal static class IntegrationTests
     [STAThread]
     private static int Main(string[] args)
     {
+        if (TaskbarWidgetForm.TryRunTaskbarAnchorProbe(args)) return 0;
+        if (args.Length == 1 && args[0] == "--taskbar-probe-test-hang") { System.Threading.Thread.Sleep(60000); return 0; }
+        if (args.Length == 1 && args[0] == "--taskbar-probe-test-ok") { Console.WriteLine("probe-ok"); return 0; }
+        if (args.Length == 3 && args[0] == "--taskbar-probe-test-watch")
+        {
+            if (TaskbarWidgetForm.WatchTaskbarProbeParent(args[1], args[2])) System.Threading.Thread.Sleep(60000);
+            return 0;
+        }
+        if (args.Length == 1 && args[0] == "--taskbar-probe-test-parent")
+        {
+            using (var parent = Process.GetCurrentProcess())
+            using (var child = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--taskbar-probe-test-watch " +
+                parent.Id.ToString(CultureInfo.InvariantCulture) + " " + parent.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture)) {
+                    UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, RedirectStandardOutput = true }))
+                Console.WriteLine(child.Id.ToString(CultureInfo.InvariantCulture));
+            return 0;
+        }
         if (args.Length > 0 && args[0] == "app-server") return FakeQuotaServer(args);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-        try { return Run(args); }
+        try
+        {
+            if (args.Length > 0 && args[0] == "--taskbar-recovery-smoke") return VerifyTaskbarRecovery();
+            if (args.Length > 0 && args[0] == "--taskbar-async-smoke") return VerifyAsyncTaskbarAnchors();
+            if (args.Length > 0 && args[0] == "--taskbar-lifecycle-smoke") return VerifyTaskbarLifecycle();
+            if (args.Length > 0 && args[0] == "--taskbar-attachment-smoke") return VerifyTaskbarAttachmentFailure();
+            if (args.Length > 0 && args[0] == "--installed-taskbar-owner-loss-smoke") return VerifyInstalledTaskbarOwnerLoss();
+            if (args.Length > 0 && args[0] == "--installed-taskbar-lifecycle-smoke") return VerifyInstalledTaskbarLifecycle();
+            if (args.Length > 0 && args[0] == "--installed-taskbar-recovery-smoke") return VerifyInstalledTaskbarRecovery();
+            return args.Length > 0 && (args[0] == "--taskbar-smoke" || args[0] == "--installed-taskbar-smoke")
+                ? VerifyTaskbarDesktop(args[0] == "--installed-taskbar-smoke") : Run(args);
+        }
         catch (Exception error)
         {
             Console.Error.WriteLine(error.GetType().Name + ": " + error.Message + "\n" + error.StackTrace);
@@ -51,9 +79,9 @@ internal static class IntegrationTests
         state["attachment_id"] = "different";
         Assert(!CompanionBridge.ParseSession(state, envelope, "test", 101).Total.HasValue, "attachment isolation");
         Assert(CompanionBridge.Parse("bad") == null, "malformed IPC");
-        var update = "{\"tag_name\":\"v0.2.6\",\"html_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/tag/v0.2.6\",\"assets\":[{\"name\":\"session-model-usage-v0.2.6-windows-x64.zip\",\"browser_download_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/download/v0.2.6/session-model-usage-v0.2.6-windows-x64.zip\"}]}";
+        var update = "{\"tag_name\":\"v0.2.7\",\"html_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/tag/v0.2.7\",\"assets\":[{\"name\":\"session-model-usage-v0.2.7-windows-x64.zip\",\"browser_download_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/download/v0.2.7/session-model-usage-v0.2.7-windows-x64.zip\"}]}";
         Assert(CombinedUpdateService.Parse(update).Newer, "complete combined update accepted");
-        Assert(!CombinedUpdateService.Parse(update.Replace("v0.2.6", "v0.2.5")).Newer, "current version is up to date");
+        Assert(!CombinedUpdateService.Parse(update.Replace("v0.2.7", "v0.2.6")).Newer, "current version is up to date");
         Assert(!CombinedUpdateService.Parse(update.Replace("CyclicRedundancyCHK/session-model-usage", "SYD-Official/CodexQuotaTray")).Newer, "upstream quota-only update rejected");
         Assert(!CombinedUpdateService.Parse(update.Replace(".zip", ".exe")).Newer, "quota-only executable rejected");
         Assert(!CombinedUpdateService.Parse(update.Replace("\"tag_name\"", "\"draft\":true,\"tag_name\"")).Newer, "draft rejected");
@@ -74,6 +102,8 @@ internal static class IntegrationTests
         VerifyGlobalTaskPriority();
         VerifyContextMenuTheme();
         VerifyQuotaConnectionIsolation();
+        VerifyTaskbarPlacement();
+        VerifyTaskbarAnchorIsolation();
         Console.WriteLine("Combined bridge: {0} assertions passed", _count);
         if (args.Length > 0 && args[0] == "--live-task")
         {
@@ -1039,6 +1069,679 @@ internal static class IntegrationTests
             Environment.SetEnvironmentVariable("SESSION_USAGE_STATE_DIR", previousRoot);
             File.Delete(settingsPath);
             Directory.Delete(folder);
+        }
+    }
+
+    private static void VerifyTaskbarPlacement()
+    {
+        int position;
+        Assert(TaskbarWidgetForm.TryFindPlacement(0, 1920, 200, 0, 803, 1611, 8, out position) &&
+            position >= 811 && position + 200 <= 1603, "left-aligned taskbar leaves the whole notification area and chevron clear");
+        Assert(TaskbarWidgetForm.TryFindPlacement(0, 1920, 200, 700, 1200, 1611, 8, out position) &&
+            position + 200 <= 692, "centered taskbar retains the preferred leading gap");
+        Assert(!TaskbarWidgetForm.TryFindPlacement(0, 1920, 200, 0, 1450, 1611, 8, out position),
+            "crowded taskbar hides the widget instead of clamping it onto shell buttons");
+        Assert(TaskbarWidgetForm.TryFindPlacement(-1920, 0, 300, -1920, -900, -400, 12, out position) &&
+            position >= -888 && position + 300 <= -412, "scaled widget and negative monitor coordinates retain both safety gaps");
+        Assert(TaskbarWidgetForm.TryFindPlacement(0, 1080, 38, 0, 600, 900, 8, out position) &&
+            position >= 608 && position + 38 <= 892, "vertical placement uses the same collision checks");
+        var monitor = new Rectangle(0, 0, 1920, 1080);
+        Assert(TaskbarWidgetForm.CoversMonitor(monitor, monitor), "borderless fullscreen client covers its monitor");
+        Assert(!TaskbarWidgetForm.CoversMonitor(new Rectangle(0, 31, 1920, 1001), monitor),
+            "normal maximized client is not fullscreen");
+        Assert(!TaskbarWidgetForm.CoversMonitor(new Rectangle(1920, 0, 1920, 1080), monitor),
+            "fullscreen on another monitor does not cover the widget monitor");
+        Assert(!TaskbarWidgetForm.CoversMonitor(Rectangle.Empty, monitor), "missing client bounds do not imply fullscreen");
+    }
+
+    private static void VerifyTaskbarAnchorIsolation()
+    {
+        var now = DateTime.UtcNow;
+        var taskbar = new IntPtr(1234);
+        var bounds = new Rectangle(0, 1040, 1920, 40);
+        var sample = new TaskbarWidgetForm.TaskbarAnchors {
+            TaskButtons = new Rectangle(0, 1040, 900, 40),
+            Notifications = new Rectangle(1600, 1040, 320, 40)
+        };
+        var packet = TaskbarWidgetForm.FormatTaskbarProbe(taskbar, bounds, sample, now);
+        TaskbarWidgetForm.TaskbarAnchors parsed;
+        Assert(TaskbarWidgetForm.TryParseTaskbarProbe(packet, taskbar, bounds, now, out parsed) &&
+            parsed.TaskButtons == sample.TaskButtons && parsed.Notifications == sample.Notifications,
+            "isolated sampler accepts current matching numeric boundaries");
+        Assert(!TaskbarWidgetForm.TryParseTaskbarProbe(packet, new IntPtr(4321), bounds, now, out parsed),
+            "sampler output cannot cross Explorer window identities");
+        Assert(!TaskbarWidgetForm.TryParseTaskbarProbe(packet, taskbar, new Rectangle(1920, 1040, 1920, 40), now, out parsed),
+            "sampler output cannot cross a changed monitor or taskbar geometry");
+        Assert(!TaskbarWidgetForm.TryParseTaskbarProbe(packet, taskbar, bounds, now.AddSeconds(6), out parsed),
+            "slow completed sampler results remain stale instead of becoming fresh on arrival");
+        Assert(!TaskbarWidgetForm.TryParseTaskbarProbe(packet, taskbar, bounds, now.AddSeconds(-2), out parsed),
+            "future sampler timestamps are rejected");
+        Assert(!TaskbarWidgetForm.TryParseTaskbarProbe(packet + "|1", taskbar, bounds, now, out parsed) &&
+            !TaskbarWidgetForm.TryParseTaskbarProbe(new string('x', 2049), taskbar, bounds, now, out parsed),
+            "unexpected and oversized sampler output is rejected");
+        sample.TaskButtons = new Rectangle(-10, 1040, 910, 40);
+        Assert(!TaskbarWidgetForm.TryParseTaskbarProbe(TaskbarWidgetForm.FormatTaskbarProbe(taskbar, bounds, sample, now),
+            taskbar, bounds, now, out parsed), "sampler boundaries outside the matched taskbar are rejected");
+
+        int probePid;
+        var clock = Stopwatch.StartNew();
+        Assert(TaskbarWidgetForm.RunTaskbarProbe(Application.ExecutablePath, "--taskbar-probe-test-hang", 350, out probePid) == null,
+            "a stalled accessibility sampler has a bounded timeout");
+        Assert(clock.ElapsedMilliseconds < 2000 && probePid > 0, "sampler timeout returns promptly after starting a real child process");
+        var probeExited = false;
+        try { using (var process = Process.GetProcessById(probePid)) probeExited = process.HasExited; }
+        catch (ArgumentException) { probeExited = true; }
+        Assert(probeExited, "timed-out samplers are terminated instead of accumulating blocked workers");
+        Assert(TaskbarWidgetForm.RunTaskbarProbe(Application.ExecutablePath, "--taskbar-probe-test-ok", 3000, out probePid).Trim() == "probe-ok",
+            "a successful new sampler can run after the previous accessibility process stalled");
+        var orphan = TaskbarWidgetForm.RunTaskbarProbe(Application.ExecutablePath, "--taskbar-probe-test-parent", 3000, out probePid);
+        var orphanPid = int.Parse(orphan.Trim(), CultureInfo.InvariantCulture);
+        var orphanExited = false;
+        try { using (var process = Process.GetProcessById(orphanPid)) orphanExited = process.WaitForExit(1500); }
+        catch (ArgumentException) { orphanExited = true; }
+        Assert(orphanExited, "samplers exit when their confirmed parent process exits during a blocked accessibility read");
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+    private static extern IntPtr FindWindow(string className, string title);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr handle, out TestRect bounds);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr handle);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr handle, uint command);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr handle, int index);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr handle, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+    private delegate bool EnumWindowCallback(IntPtr handle, IntPtr parameter);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowCallback callback, IntPtr parameter);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr handle);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr handle);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct TestRect { public int Left, Top, Right, Bottom; }
+
+    private static void PumpDesktop(int milliseconds)
+    {
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+    }
+
+    private sealed class RecoveryCoverForm : Form
+    {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= 0x08000000 | 0x00000080; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                return parameters;
+            }
+        }
+    }
+
+    private static bool IsAbove(IntPtr upper, IntPtr lower)
+    {
+        // Check relative native Z order; another installed widget may share this
+        // location, so WindowFromPoint alone cannot identify the test's window.
+        for (var handle = GetWindow(lower, 3); handle != IntPtr.Zero; handle = GetWindow(handle, 3))
+            if (handle == upper) return true;
+        return false;
+    }
+
+    private static void RaiseRecoveryCover(Form cover, Rectangle bounds)
+    {
+        Assert(SetWindowPos(cover.Handle, new IntPtr(-1), bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            0x0010 | 0x0040), "test cover can be raised without activation");
+    }
+
+    private static int VerifyTaskbarRecovery()
+    {
+        var foreground = GetForegroundWindow();
+        Assert(FindWindow("Shell_TrayWnd", null) != IntPtr.Zero, "recovery test requires a real Explorer taskbar");
+        using (var widget = new TaskbarWidgetForm())
+        using (var cover = new RecoveryCoverForm { FormBorderStyle = FormBorderStyle.None,
+            ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, BackColor = Color.DimGray })
+        {
+            widget.SetVisible(true);
+            widget.RefreshDynamicAnchor();
+            PumpDesktop(400);
+            widget.EnsureOnTop();
+            Assert(widget.Visible, "recovery test requires an available taskbar gap and no foreground fullscreen app");
+            var bounds = widget.GetAnchorBounds();
+            cover.Bounds = bounds;
+            cover.Show();
+            for (var index = 0; index < 3; index++)
+            {
+                RaiseRecoveryCover(cover, bounds);
+                Assert(widget.Visible && (GetWindowLong(widget.Handle, -20) & 0x00000008) != 0 &&
+                    widget.GetAnchorBounds() == bounds, "occluded widget still reports visible, topmost and correctly placed");
+                Assert(IsAbove(cover.Handle, widget.Handle), "test cover is above the widget in the same topmost group");
+                widget.EnsureOnTop();
+                Assert(IsAbove(widget.Handle, cover.Handle), "guard restores native Z order after topmost occlusion");
+                Assert(GetForegroundWindow() == foreground, "recovery does not steal the user's foreground focus");
+            }
+
+            // Use the same no-activate window as a popup stand-in. The product's
+            // popup-open notification must suppress periodic Z-order promotion.
+            widget.SetPopupOpen(true);
+            RaiseRecoveryCover(cover, bounds);
+            widget.EnsureOnTop();
+            Assert(IsAbove(cover.Handle, widget.Handle), "guard leaves an open popup above the widget");
+            widget.SetPopupOpen(false);
+            widget.EnsureOnTop();
+            Assert(IsAbove(widget.Handle, cover.Handle), "recovery resumes after the popup closes");
+
+            widget.SetVisible(false);
+            widget.ApplyResult(new QuotaReadResult());
+            widget.EnsureOnTop();
+            Assert(!widget.Visible, "Z-order recovery respects the user's hidden-widget setting");
+            Assert(GetForegroundWindow() == foreground, "the complete recovery test preserves foreground focus");
+            Console.WriteLine("Taskbar recovery: {0} assertions passed", _count);
+            return 0;
+        }
+    }
+
+    private static int VerifyTaskbarAttachmentFailure()
+    {
+        var foreground = GetForegroundWindow();
+        var attempts = 0;
+        var rejectOwner = true;
+        using (var widget = new TaskbarWidgetForm(delegate(IntPtr taskbar, Rectangle bounds)
+        {
+            return new TaskbarWidgetForm.TaskbarAnchors {
+                TaskButtons = new Rectangle(bounds.Left + bounds.Width / 3, bounds.Top, bounds.Width / 3, bounds.Height),
+                Notifications = new Rectangle(bounds.Left + bounds.Width * 9 / 10, bounds.Top, bounds.Width / 10, bounds.Height)
+            };
+        }, delegate(IntPtr window, IntPtr owner)
+        {
+            attempts++;
+            return rejectOwner ? new TaskbarWidgetForm.OwnerAssignment { Attached = false, Error = 87 }
+                : TaskbarWidgetForm.AssignOwner(window, owner);
+        }))
+        {
+            var handle = widget.Handle;
+            widget.SetVisible(true);
+            PumpDesktop(500);
+            widget.EnsureOnTop();
+            Assert(widget.ActualVisible, "recorded owner error 87 cannot indefinitely suppress a confirmed taskbar indicator");
+            var state = CompanionBridge.Parse(new JavaScriptSerializer().Serialize(widget.DisplayState(0)));
+            Assert(CompanionBridge.Text(CompanionBridge.Get(state, "attachment_mode")) == "standalone" &&
+                CompanionBridge.Number(CompanionBridge.Get(state, "attachment_error")) == 87,
+                "visible standalone mode retains the native failure evidence");
+            Assert(CompanionBridge.Number(CompanionBridge.Get(state, "attachment_repair_count")) == 1 && attempts == 2,
+                "one failed HWND repair is followed by a bounded standalone fallback");
+            handle = widget.Handle;
+            for (var index = 0; index < 20; index++) widget.EnsureOnTop();
+            Assert(widget.ActualVisible && widget.Handle == handle && attempts == 2,
+                "repeated guard checks do not recreate windows or retry the failing owner continuously");
+            Assert((GetWindowLong(handle, -20) & (0x00000080 | 0x08000000)) == (0x00000080 | 0x08000000),
+                "standalone recovery retains tool-window and no-activation styles");
+            var next = typeof(TaskbarWidgetForm).GetField("_nextAttachmentAttempt", BindingFlags.NonPublic | BindingFlags.Instance);
+            next.SetValue(widget, DateTime.MinValue);
+            widget.EnsureOnTop();
+            Assert(widget.ActualVisible && widget.Handle == handle && attempts == 3,
+                "a later rejected owner retry keeps the existing visible fallback window");
+            using (var cover = new RecoveryCoverForm { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual, Bounds = widget.GetAnchorBounds() })
+            {
+                cover.Show();
+                widget.SetPopupOpen(true);
+                RaiseRecoveryCover(cover, widget.GetAnchorBounds());
+                widget.EnsureOnTop();
+                Assert(IsAbove(cover.Handle, widget.Handle), "standalone recovery leaves an open popup above the indicator");
+                widget.SetPopupOpen(false);
+                widget.EnsureOnTop();
+                Assert(IsAbove(widget.Handle, cover.Handle), "standalone Z-order recovery resumes when a popup closes");
+            }
+            rejectOwner = false;
+            next.SetValue(widget, DateTime.MinValue);
+            widget.EnsureOnTop();
+            state = CompanionBridge.Parse(new JavaScriptSerializer().Serialize(widget.DisplayState(0)));
+            Assert(widget.ActualVisible && GetWindow(widget.Handle, 4) == FindWindow("Shell_TrayWnd", null) &&
+                CompanionBridge.Text(CompanionBridge.Get(state, "attachment_mode")) == "attached",
+                "a successful owner retry reattaches the same visible window");
+            rejectOwner = true;
+            TaskbarWidgetForm.AssignOwner(widget.Handle, IntPtr.Zero);
+            widget.EnsureOnTop();
+            Assert(widget.ActualVisible, "a second owner-loss incident recovers without restarting the frontend");
+            Assert(GetForegroundWindow() == foreground, "owner recovery preserves foreground focus");
+            widget.SetVisible(false);
+            widget.EnsureOnTop();
+            Assert(!widget.ActualVisible, "attachment fallback does not override the user's hidden setting");
+            Console.WriteLine("Taskbar attachment: {0} assertions passed", _count);
+            return 0;
+        }
+    }
+
+    private static int VerifyTaskbarLifecycle()
+    {
+        var foreground = GetForegroundWindow();
+        var creations = 0;
+        Func<TaskbarWidgetForm> create = delegate
+        {
+            creations++;
+            return new TaskbarWidgetForm(delegate(IntPtr taskbar, Rectangle bounds)
+            {
+                return new TaskbarWidgetForm.TaskbarAnchors {
+                    TaskButtons = new Rectangle(bounds.Left + bounds.Width / 3, bounds.Top, bounds.Width / 3, bounds.Height),
+                    Notifications = new Rectangle(bounds.Left + bounds.Width * 9 / 10, bounds.Top, bounds.Width / 10, bounds.Height)
+                };
+            });
+        };
+        var widget = create();
+        try
+        {
+            var handle = widget.Handle;
+            widget.SetVisible(true);
+            PumpDesktop(500);
+            Assert(widget.Visible, "lifecycle test starts with a confirmed visible native window");
+            Assert(PostMessage(widget.Handle, 0x0010, IntPtr.Zero, IntPtr.Zero), "native close reproduction is delivered to the test indicator");
+            PumpDesktop(100);
+            Assert(!widget.IsDisposed && widget.Handle == handle && widget.ActualVisible,
+                "native close messages cannot bypass the managed form-close protection");
+            widget.Close();
+            PumpDesktop(50);
+            widget.EnsureOnTop();
+            PumpDesktop(100);
+            Assert(!widget.IsDisposed && widget.IsHandleCreated && widget.Visible,
+                "an incidental window close cannot permanently dispose the taskbar widget");
+            Assert(!TrayApplicationContext.RestoreWidget(ref widget, create) && creations == 1,
+                "a healthy indicator is preserved rather than recreated every guard tick");
+            for (var index = 0; index < 3; index++)
+            {
+                handle = widget.Handle;
+                Assert(DestroyWindow(handle), "native destruction reproduces a missing indicator HWND");
+                TrayApplicationContext.RestoreWidget(ref widget, create);
+                widget.SetVisible(true);
+                PumpDesktop(500);
+                TestRect restored;
+                Assert(!widget.IsDisposed && widget.ActualVisible && GetWindowRect(widget.Handle, out restored),
+                    "the guard restores a native window after destruction");
+            }
+            widget.Dispose();
+            Assert(TrayApplicationContext.RestoreWidget(ref widget, create),
+                "a disposed indicator is replaced with a new managed form");
+            widget.SetVisible(true);
+            PumpDesktop(500);
+            Assert(widget.ActualVisible, "the replacement regains actual native visibility");
+            Assert(GetForegroundWindow() == foreground, "lifecycle repair preserves foreground focus");
+            widget.SetVisible(false);
+            widget.EnsureOnTop();
+            Assert(!widget.Visible, "lifecycle recovery preserves explicit hiding");
+            widget.Dispose();
+            Assert(TrayApplicationContext.RestoreWidget(ref widget, create), "hidden disposed forms can also be safely replaced");
+            widget.SetVisible(false);
+            widget.EnsureOnTop();
+            PumpDesktop(100);
+            Assert(!widget.ActualVisible, "rebuilding a hidden indicator cannot override the display preference");
+            Console.WriteLine("Taskbar lifecycle: {0} assertions passed", _count);
+            return 0;
+        }
+        finally { widget.Dispose(); }
+    }
+
+    private static int VerifyAsyncTaskbarAnchors()
+    {
+        var foreground = GetForegroundWindow();
+        var uiThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+        var readerThread = uiThread;
+        var reads = 0;
+        var fail = false;
+        var unavailable = false;
+        using (var entered = new System.Threading.ManualResetEvent(false))
+        using (var release = new System.Threading.ManualResetEvent(false))
+        using (var timer = new System.Windows.Forms.Timer { Interval = 25 })
+        using (var widget = new TaskbarWidgetForm(delegate(IntPtr taskbar, Rectangle bounds)
+        {
+            readerThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            System.Threading.Interlocked.Increment(ref reads);
+            entered.Set();
+            if (!release.WaitOne(5000)) return new TaskbarWidgetForm.TaskbarAnchors();
+            if (unavailable) return null;
+            if (fail) return new TaskbarWidgetForm.TaskbarAnchors();
+            return new TaskbarWidgetForm.TaskbarAnchors {
+                TaskButtons = new Rectangle(bounds.Left + bounds.Width / 3, bounds.Top, bounds.Width / 3, bounds.Height),
+                Notifications = new Rectangle(bounds.Left + bounds.Width * 9 / 10, bounds.Top, bounds.Width / 10, bounds.Height)
+            };
+        }))
+        {
+            var handle = widget.Handle;
+            var clock = Stopwatch.StartNew();
+            widget.SetVisible(true);
+            Assert(clock.ElapsedMilliseconds < 500, "initial placement returns without waiting for Explorer accessibility");
+            Assert(entered.WaitOne(1000), "background anchor read started");
+            Assert(readerThread != uiThread, "Explorer accessibility is read outside the WinForms thread");
+            Assert(!widget.Visible, "unknown taskbar boundaries hide the widget until confirmed");
+            var ticks = 0;
+            timer.Tick += delegate { ticks++; widget.EnsureOnTop(); };
+            timer.Start();
+            PumpDesktop(1100);
+            Assert(ticks >= 10, "heartbeat message loop and visibility guard remain responsive during a blocked read");
+            Assert(reads == 1, "repeated guard checks cannot accumulate blocked accessibility workers");
+            release.Set();
+            PumpDesktop(300);
+            Assert(widget.Visible, "confirmed background boundaries restore the widget automatically");
+            Assert(GetForegroundWindow() == foreground, "asynchronous recovery does not steal foreground focus");
+            var refresh = typeof(TaskbarWidgetForm).GetField("_lastDynamicAnchorRequest", BindingFlags.Instance | BindingFlags.NonPublic);
+            var captured = typeof(TaskbarWidgetForm).GetField("_dynamicAnchorCapturedAt", BindingFlags.Instance | BindingFlags.NonPublic);
+            var confirmedAt = (DateTime)captured.GetValue(widget);
+            unavailable = true;
+            refresh.SetValue(widget, DateTime.UtcNow.AddSeconds(-6));
+            widget.EnsureOnTop();
+            PumpDesktop(300);
+            Assert(widget.Visible && (DateTime)captured.GetValue(widget) == confirmedAt,
+                "a transient sampler failure preserves the fresh cache without renewing its timestamp");
+            captured.SetValue(widget, DateTime.UtcNow.AddSeconds(-16));
+            widget.EnsureOnTop();
+            Assert(!widget.Visible, "repeated sampler failure cannot display boundaries past their original lifetime");
+            unavailable = false;
+            refresh.SetValue(widget, DateTime.UtcNow.AddSeconds(-6));
+            widget.EnsureOnTop();
+            PumpDesktop(300);
+            Assert(widget.Visible && reads == 3, "a successful sample restores visibility after the preserved cache expires");
+            fail = true;
+            refresh.SetValue(widget, DateTime.UtcNow.AddSeconds(-6));
+            widget.EnsureOnTop();
+            PumpDesktop(300);
+            Assert(!widget.Visible, "failed boundaries hide the widget without a synchronous UI retry");
+            fail = false;
+            refresh.SetValue(widget, DateTime.UtcNow.AddSeconds(-6));
+            widget.EnsureOnTop();
+            PumpDesktop(300);
+            Assert(widget.Visible && reads == 5, "the guard retries confirmed empty boundaries and restores visibility");
+            widget.SetVisible(false);
+            refresh.SetValue(widget, DateTime.UtcNow.AddSeconds(-6));
+            widget.RefreshDynamicAnchor();
+            PumpDesktop(300);
+            Assert(!widget.Visible, "late background results preserve the user's hidden-widget preference");
+            timer.Stop();
+            Console.WriteLine("Async taskbar anchors: {0} assertions passed", _count);
+            return 0;
+        }
+    }
+
+    private static bool IsFreshInstalledFrontend(Dictionary<string, object> frontend, int pid, double created, string runId, double since)
+    {
+        var heartbeat = CompanionBridge.Number(CompanionBridge.Get(frontend, "heartbeat"));
+        return frontend != null && pid == (int)CompanionBridge.Number(CompanionBridge.Get(frontend, "pid")) &&
+            Math.Abs(created - CompanionBridge.Number(CompanionBridge.Get(frontend, "created"))) < 0.1 &&
+            runId == CompanionBridge.Text(CompanionBridge.Get(frontend, "run_id")) &&
+            heartbeat > since && heartbeat > CompanionBridge.Now - 10 && heartbeat <= CompanionBridge.Now + 2 &&
+            object.Equals(CompanionBridge.Get(frontend, "widget_visible"), true);
+    }
+
+    private static int VerifyInstalledTaskbarLifecycle()
+    {
+        var foreground = GetForegroundWindow();
+        var front = CompanionBridge.Read(CompanionPaths.FilePath("frontend.json"));
+        var pid = (int)CompanionBridge.Number(CompanionBridge.Get(front, "pid"));
+        var created = CompanionBridge.Number(CompanionBridge.Get(front, "created"));
+        var run = CompanionBridge.Text(CompanionBridge.Get(front, "run_id"));
+        var display = CompanionBridge.Get(front, "widget_display") as Dictionary<string, object>;
+        var handle = new IntPtr((long)CompanionBridge.Number(CompanionBridge.Get(display, "window_handle")));
+        Assert(IsFreshInstalledFrontend(front, pid, created, run, CompanionBridge.Now - 10), "installed lifecycle test requires a fresh visible frontend");
+        uint windowPid;
+        GetWindowThreadProcessId(handle, out windowPid);
+        Assert(windowPid == (uint)pid && IsWindowVisible(handle) &&
+            (CompanionBridge.Text(CompanionBridge.Get(display, "attachment_mode")) == "standalone" ||
+             GetWindow(handle, 4) == FindWindow("Shell_TrayWnd", null)),
+            "the close test targets only the verified visible attached or standalone indicator");
+        using (var process = Process.GetProcessById(pid))
+        {
+            Assert(Math.Abs((process.StartTime.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalSeconds - created) < .1,
+                "installed process creation time confirms the diagnostic window identity");
+            for (var index = 0; index < 3; index++)
+            {
+                var count = CompanionBridge.Number(CompanionBridge.Get(display, "ignored_close_count"));
+                var since = CompanionBridge.Now;
+                Assert(PostMessage(handle, 0x0010, IntPtr.Zero, IntPtr.Zero), "send an incidental close to the indicator only");
+                var clock = Stopwatch.StartNew();
+                var survived = false;
+                while (clock.ElapsedMilliseconds < 4000)
+                {
+                    PumpDesktop(50);
+                    front = CompanionBridge.Read(CompanionPaths.FilePath("frontend.json"));
+                    display = CompanionBridge.Get(front, "widget_display") as Dictionary<string, object>;
+                    if (IsFreshInstalledFrontend(front, pid, created, run, since) &&
+                        CompanionBridge.Number(CompanionBridge.Get(display, "ignored_close_count")) > count &&
+                        CompanionBridge.Number(CompanionBridge.Get(display, "window_handle")) == handle.ToInt64() &&
+                        IsWindowVisible(handle)) { survived = true; break; }
+                }
+                Assert(survived && !process.HasExited, "the installed indicator survives closure with a fresh heartbeat and no restart");
+                Assert(GetForegroundWindow() == foreground, "installed lifecycle protection keeps foreground focus unchanged");
+            }
+        }
+        Console.WriteLine("Installed taskbar lifecycle: {0} assertions passed", _count);
+        return 0;
+    }
+
+    private static int VerifyInstalledTaskbarRecovery()
+    {
+        var foreground = GetForegroundWindow();
+        var frontend = CompanionBridge.Read(CompanionPaths.FilePath("frontend.json"));
+        var runtime = CompanionBridge.Read(CompanionPaths.FilePath("runtime.json"));
+        var pid = (int)CompanionBridge.Number(CompanionBridge.Get(frontend, "pid"));
+        var created = CompanionBridge.Number(CompanionBridge.Get(frontend, "created"));
+        var runId = CompanionBridge.Text(CompanionBridge.Get(frontend, "run_id"));
+        var runtimeHeartbeat = CompanionBridge.Number(CompanionBridge.Get(runtime, "heartbeat"));
+        Assert(!string.IsNullOrEmpty(runId) && runId == CompanionBridge.Text(CompanionBridge.Get(runtime, "run_id")) &&
+            runtimeHeartbeat > CompanionBridge.Now - 10 && runtimeHeartbeat <= CompanionBridge.Now + 2,
+            "installed frontend belongs to the current healthy manager run");
+        Assert(IsFreshInstalledFrontend(frontend, pid, created, runId, CompanionBridge.Now - 10) &&
+            object.Equals(CompanionBridge.Get(frontend, "popup_visible"), false),
+            "installed frontend is fresh, widget is visible and quota popup is closed");
+        using (var process = Process.GetProcessById(pid))
+        {
+            Assert(!process.HasExited && string.Equals(process.ProcessName, "CodexUsageTray", StringComparison.OrdinalIgnoreCase) &&
+                Math.Abs((process.StartTime.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalSeconds - created) < 0.1,
+                "installed frontend process identity matches the heartbeat PID and creation time");
+            var taskbar = FindWindow("Shell_TrayWnd", null);
+            var taskbarRect = new TestRect();
+            Assert(taskbar != IntPtr.Zero && GetWindowRect(taskbar, out taskbarRect), "installed recovery requires the real taskbar");
+            var taskbarBounds = Rectangle.FromLTRB(taskbarRect.Left, taskbarRect.Top, taskbarRect.Right, taskbarRect.Bottom);
+            var display = CompanionBridge.Get(frontend, "widget_display") as Dictionary<string, object>;
+            var publishedHandle = new IntPtr((long)CompanionBridge.Number(CompanionBridge.Get(display, "window_handle")));
+            var candidates = new List<IntPtr>();
+            EnumWindows(delegate(IntPtr handle, IntPtr parameter)
+            {
+                uint windowPid;
+                TestRect rect;
+                GetWindowThreadProcessId(handle, out windowPid);
+                if (windowPid != (uint)pid || !IsWindowVisible(handle) ||
+                    (publishedHandle != IntPtr.Zero ? handle != publishedHandle : GetWindow(handle, 4) != taskbar) ||
+                    (GetWindowLong(handle, -20) & 0x00000008) == 0 || !GetWindowRect(handle, out rect)) return true;
+                var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                if (bounds.Width >= 40 && bounds.Width <= 800 && bounds.Height >= 16 && bounds.Height <= 160 &&
+                    taskbarBounds.IntersectsWith(bounds)) candidates.Add(handle);
+                return true;
+            }, IntPtr.Zero);
+            Assert(candidates.Count == 1, "exactly one verified visible taskbar indicator belongs to the installed frontend");
+            var widget = candidates[0];
+            TestRect widgetRect;
+            Assert(GetWindowRect(widget, out widgetRect), "installed widget bounds are readable");
+            var widgetBounds = Rectangle.FromLTRB(widgetRect.Left, widgetRect.Top, widgetRect.Right, widgetRect.Bottom);
+            using (var cover = new RecoveryCoverForm { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual, Bounds = widgetBounds, BackColor = Color.DimGray })
+            {
+                cover.Show();
+                for (var index = 0; index < 2; index++)
+                {
+                    var since = CompanionBridge.Now;
+                    RaiseRecoveryCover(cover, widgetBounds);
+                    Assert(IsWindowVisible(widget) && IsAbove(cover.Handle, widget),
+                        "test cover is above the still-visible installed taskbar widget");
+                    var clock = Stopwatch.StartNew();
+                    var recovered = false;
+                    while (clock.ElapsedMilliseconds < 4000)
+                    {
+                        PumpDesktop(50);
+                        frontend = CompanionBridge.Read(CompanionPaths.FilePath("frontend.json"));
+                        if (IsWindowVisible(widget) && IsAbove(widget, cover.Handle) &&
+                            IsFreshInstalledFrontend(frontend, pid, created, runId, since))
+                        {
+                            recovered = true;
+                            break;
+                        }
+                    }
+                    Assert(recovered && !process.HasExited, "installed guard restores native Z order within four seconds with a fresh heartbeat");
+                    Assert(GetForegroundWindow() == foreground, "installed recovery preserves the user's foreground focus");
+                }
+            }
+        }
+        Console.WriteLine("Installed taskbar recovery: {0} assertions passed", _count);
+        return 0;
+    }
+
+    private static int VerifyInstalledTaskbarOwnerLoss()
+    {
+        var foreground = GetForegroundWindow();
+        var front = CompanionBridge.Read(CompanionPaths.FilePath("frontend.json"));
+        var pid = (int)CompanionBridge.Number(CompanionBridge.Get(front, "pid"));
+        var created = CompanionBridge.Number(CompanionBridge.Get(front, "created"));
+        var run = CompanionBridge.Text(CompanionBridge.Get(front, "run_id"));
+        Assert(IsFreshInstalledFrontend(front, pid, created, run, CompanionBridge.Now - 10), "owner-loss test requires a fresh installed frontend");
+        using (var process = Process.GetProcessById(pid))
+        {
+            Assert(Math.Abs((process.StartTime.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalSeconds - created) < .1,
+                "owner-loss test confirms the installed process creation time");
+            for (var index = 0; index < 3; index++)
+            {
+                var display = CompanionBridge.Get(front, "widget_display") as Dictionary<string, object>;
+                var handle = new IntPtr((long)CompanionBridge.Number(CompanionBridge.Get(display, "window_handle")));
+                uint windowPid;
+                GetWindowThreadProcessId(handle, out windowPid);
+                Assert(windowPid == (uint)pid && IsWindowVisible(handle), "only the verified installed indicator is detached");
+                var detached = TaskbarWidgetForm.AssignOwner(handle, IntPtr.Zero);
+                Assert(detached.Attached, "native owner loss is injected without changing Explorer");
+                var since = CompanionBridge.Now;
+                var clock = Stopwatch.StartNew();
+                var recovered = false;
+                while (clock.ElapsedMilliseconds < 5000)
+                {
+                    PumpDesktop(50);
+                    front = CompanionBridge.Read(CompanionPaths.FilePath("frontend.json"));
+                    display = CompanionBridge.Get(front, "widget_display") as Dictionary<string, object>;
+                    var current = new IntPtr((long)CompanionBridge.Number(CompanionBridge.Get(display, "window_handle")));
+                    var mode = CompanionBridge.Text(CompanionBridge.Get(display, "attachment_mode"));
+                    if (IsFreshInstalledFrontend(front, pid, created, run, since) && IsWindowVisible(current) &&
+                        (mode == "standalone" || GetWindow(current, 4) == FindWindow("Shell_TrayWnd", null)))
+                    { recovered = true; break; }
+                }
+                Assert(recovered && !process.HasExited, "the installed indicator recovers ownership loss within five seconds without restart");
+                Assert(GetForegroundWindow() == foreground, "owner-loss recovery preserves foreground focus");
+            }
+        }
+        Console.WriteLine("Installed taskbar owner loss: {0} assertions passed", _count);
+        return 0;
+    }
+
+    private static bool WaitForInstalledWidget(bool visible)
+    {
+        var since = (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < 6000)
+        {
+            PumpDesktop(100);
+            var frontend = CompanionBridge.Read(CompanionPaths.FilePath("frontend.json"));
+            if (frontend == null || CompanionBridge.Number(CompanionBridge.Get(frontend, "heartbeat")) <= since) continue;
+            var pid = (int)CompanionBridge.Number(CompanionBridge.Get(frontend, "pid"));
+            try { using (var process = Process.GetProcessById(pid)) { if (process.HasExited) continue; } }
+            catch { continue; }
+            if (object.Equals(CompanionBridge.Get(frontend, "widget_visible"), visible)) return true;
+        }
+        return false;
+    }
+
+    private static int VerifyTaskbarDesktop(bool verifyInstalled)
+    {
+        var foreground = GetForegroundWindow();
+        var taskbar = FindWindow("Shell_TrayWnd", null);
+        Assert(taskbar != IntPtr.Zero, "real Explorer taskbar is available");
+        var monitor = Screen.FromHandle(taskbar).Bounds;
+        using (var window = new Form { Text = "Taskbar fullscreen regression", StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(monitor.Left + 100, monitor.Top + 100, 600, 400), BackColor = Color.FromArgb(32, 32, 32) })
+        using (var widget = new TaskbarWidgetForm())
+        {
+            try
+            {
+                window.Show();
+                SetForegroundWindow(window.Handle);
+                PumpDesktop(200);
+                widget.SetVisible(true);
+                widget.RefreshDynamicAnchor();
+                PumpDesktop(400);
+                Assert(widget.Visible, "widget is visible with an ordinary foreground app");
+                if (verifyInstalled) Assert(WaitForInstalledWidget(true), "installed frontend has a fresh running heartbeat before fullscreen verification");
+                TestRect notifications;
+                Assert(GetWindowRect(FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null), out notifications), "live notification boundary is readable");
+                var bounds = widget.GetAnchorBounds();
+                Assert(bounds.Right <= notifications.Left - 8 || bounds.Bottom <= notifications.Top - 8,
+                    "actual widget window does not overlap Explorer notification area");
+                var cacheField = typeof(TaskbarWidgetForm).GetField("_refreshedNotificationBounds", BindingFlags.NonPublic | BindingFlags.Instance);
+                var stale = Activator.CreateInstance(cacheField.FieldType);
+                foreach (var pair in new[] { new { Name = "Left", Value = notifications.Left + 32 }, new { Name = "Top", Value = notifications.Top },
+                    new { Name = "Right", Value = notifications.Right }, new { Name = "Bottom", Value = notifications.Bottom } })
+                    cacheField.FieldType.GetField(pair.Name).SetValue(stale, pair.Value);
+                cacheField.SetValue(widget, stale);
+                typeof(TaskbarWidgetForm).GetField("_refreshedTaskbarHandle", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(widget, taskbar);
+                typeof(TaskbarWidgetForm).GetField("_hasRefreshedNotificationBounds", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(widget, true);
+                widget.Reposition();
+                Assert(widget.GetAnchorBounds().Right <= notifications.Left - 8,
+                    "a cached boundary from before a new tray icon cannot cover the live chevron");
+                Console.WriteLine("Widget: {0}; notification leading edge: {1}", bounds, notifications.Left);
+                window.WindowState = FormWindowState.Maximized;
+                PumpDesktop(200);
+                widget.EnsureOnTop();
+                Assert(widget.Visible, "ordinary maximization keeps the widget visible");
+                window.WindowState = FormWindowState.Normal;
+                window.FormBorderStyle = FormBorderStyle.None;
+                window.Bounds = monitor;
+                SetForegroundWindow(window.Handle);
+                PumpDesktop(200);
+                Assert(GetForegroundWindow() == window.Handle, "fullscreen verification requires the test window to retain foreground focus");
+                widget.EnsureOnTop();
+                Assert(!widget.Visible, "foreground borderless fullscreen hides the widget");
+                widget.ApplyResult(new QuotaReadResult());
+                widget.ApplySettings(new AppSettings());
+                widget.SetVisible(true);
+                widget.EnsureOnTop();
+                PumpDesktop(200);
+                Assert(!widget.Visible, "quota updates, settings and repeated guard checks cannot reshow over fullscreen");
+                if (verifyInstalled)
+                {
+                    Assert(WaitForInstalledWidget(false),
+                        "installed frontend guard also hides its real widget over fullscreen");
+                }
+                window.FormBorderStyle = FormBorderStyle.Sizable;
+                window.Bounds = new Rectangle(monitor.Left + 100, monitor.Top + 100, 600, 400);
+                SetForegroundWindow(window.Handle);
+                PumpDesktop(200);
+                widget.EnsureOnTop();
+                Assert(widget.Visible, "leaving fullscreen restores the widget automatically");
+                if (verifyInstalled)
+                {
+                    Assert(WaitForInstalledWidget(true),
+                        "installed frontend guard restores its real widget after fullscreen");
+                }
+                widget.SetVisible(false);
+                widget.ApplyResult(new QuotaReadResult());
+                widget.EnsureOnTop();
+                Assert(!widget.Visible, "a user-hidden widget stays hidden during background updates");
+                Console.WriteLine("Taskbar desktop: {0} assertions passed", _count);
+                return 0;
+            }
+            finally { window.Close(); if (foreground != IntPtr.Zero) SetForegroundWindow(foreground); }
         }
     }
 

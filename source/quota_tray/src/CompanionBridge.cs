@@ -205,7 +205,7 @@ namespace CodexQuotaTray
             File.Move(temp, path);
         }
 
-        internal static void PublishFrontend(string runId, QuotaReadResult quota, bool widgetVisible, bool popupVisible, TaskStatusSnapshot taskStatus, bool taskStatusEnabled)
+        internal static void PublishFrontend(string runId, QuotaReadResult quota, bool widgetVisible, bool popupVisible, TaskStatusSnapshot taskStatus, bool taskStatusEnabled, object widgetDisplay = null)
         {
             var path = CompanionPaths.FilePath("frontend.json");
             var temp = path + ".tmp";
@@ -219,7 +219,7 @@ namespace CodexQuotaTray
                     var weekly = snapshot == null ? null : snapshot.DisplayWeeklyWindow;
                     var value = new { run_id = runId, pid = process.Id,
                         created = (process.StartTime.ToUniversalTime() - new DateTime(1970, 1, 1)).TotalSeconds,
-                        heartbeat = Now, widget_visible = widgetVisible, popup_visible = popupVisible,
+                        heartbeat = Now, widget_visible = widgetVisible, popup_visible = popupVisible, widget_display = widgetDisplay,
                         quota_live = quota != null && quota.IsLiveQuota, codex_running = quota != null && quota.IsCodexRunning,
                         five_hour_remaining = five == null ? (int?)null : five.RemainingPercent,
                         weekly_remaining = weekly == null ? (int?)null : weekly.RemainingPercent,

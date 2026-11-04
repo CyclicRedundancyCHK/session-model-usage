@@ -13,6 +13,7 @@ namespace CodexQuotaTray
         [STAThread]
         private static void Main(string[] args)
         {
+            if (TaskbarWidgetForm.TryRunTaskbarAnchorProbe(args)) return;
             int parentId;
             double parentCreated;
             if (args.Length != 6 || args[0] != "--manager-pid" || args[2] != "--manager-created" || args[4] != "--run-id" ||
