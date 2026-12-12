@@ -61,6 +61,26 @@ internal static class IntegrationTests
 
     private static int Run(string[] args)
     {
+        // Keep synthetic responses and file fixtures out of live smoke checks.
+        var previousRoot = Environment.GetEnvironmentVariable("SESSION_USAGE_STATE_DIR");
+        var temp = Path.GetFullPath(Path.GetTempPath());
+        var isolated = Directory.CreateDirectory(Path.Combine(temp, "usage-checks-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            Environment.SetEnvironmentVariable("SESSION_USAGE_STATE_DIR", isolated.FullName);
+            VerifyFixtures();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SESSION_USAGE_STATE_DIR", previousRoot);
+            if (isolated.Parent != null && string.Equals(isolated.Parent.FullName.TrimEnd(Path.DirectorySeparatorChar),
+                temp.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)) isolated.Delete(true);
+        }
+        return RunLive(args);
+    }
+
+    private static void VerifyFixtures()
+    {
         var state = CompanionBridge.Parse("{\"run_id\":\"test\",\"attachment_id\":\"stub\",\"heartbeat\":100,\"thread_id\":\"demo-main\"}");
         const string fixture = "{\"run_id\":\"test\",\"attachment_id\":\"stub\",\"captured_at\":100,\"usage\":{\"thread_id\":\"demo-main\",\"status\":\"complete\",\"totals\":{\"total_tokens\":150},\"models\":[{\"model\":\"gpt-future\",\"configurations\":[{\"reasoning_effort\":\"ultra\",\"fast_mode\":true,\"totals\":{\"total_tokens\":150,\"input_tokens\":120,\"cached_input_tokens\":80,\"output_tokens\":30,\"reasoning_output_tokens\":20},\"main\":{\"total_tokens\":100},\"subagents\":{\"total_tokens\":50}}]}],\"threads\":[{\"role\":\"main\",\"totals\":{\"total_tokens\":100}}]}}";
         var envelope = CompanionBridge.Parse(fixture);
@@ -79,9 +99,9 @@ internal static class IntegrationTests
         state["attachment_id"] = "different";
         Assert(!CompanionBridge.ParseSession(state, envelope, "test", 101).Total.HasValue, "attachment isolation");
         Assert(CompanionBridge.Parse("bad") == null, "malformed IPC");
-        var update = "{\"tag_name\":\"v0.2.7\",\"html_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/tag/v0.2.7\",\"assets\":[{\"name\":\"session-model-usage-v0.2.7-windows-x64.zip\",\"browser_download_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/download/v0.2.7/session-model-usage-v0.2.7-windows-x64.zip\"}]}";
+        var update = "{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/tag/v9.9.9\",\"assets\":[{\"name\":\"session-model-usage-v9.9.9-windows-x64.zip\",\"browser_download_url\":\"https://github.com/CyclicRedundancyCHK/session-model-usage/releases/download/v9.9.9/session-model-usage-v9.9.9-windows-x64.zip\"}]}";
         Assert(CombinedUpdateService.Parse(update).Newer, "complete combined update accepted");
-        Assert(!CombinedUpdateService.Parse(update.Replace("v0.2.7", "v0.2.6")).Newer, "current version is up to date");
+        Assert(!CombinedUpdateService.Parse(update.Replace("v9.9.9", "v" + CombinedUpdateService.CurrentVersionLabel)).Newer, "current version is up to date");
         Assert(!CombinedUpdateService.Parse(update.Replace("CyclicRedundancyCHK/session-model-usage", "SYD-Official/CodexQuotaTray")).Newer, "upstream quota-only update rejected");
         Assert(!CombinedUpdateService.Parse(update.Replace(".zip", ".exe")).Newer, "quota-only executable rejected");
         Assert(!CombinedUpdateService.Parse(update.Replace("\"tag_name\"", "\"draft\":true,\"tag_name\"")).Newer, "draft rejected");
@@ -89,6 +109,7 @@ internal static class IntegrationTests
         Assert(CompanionBridge.Tokens(CompanionBridge.Parse("{\"value\":9223372036854775807}"), "value") == long.MaxValue, "exact integer token counts");
         Assert(CompanionBridge.Tokens(CompanionBridge.Parse("{\"value\":-1}"), "value") == 0, "invalid negative count rejected");
         VerifyFiveHourActivity();
+        VerifyMonthlyActivity();
         VerifyQuotaVisibilitySetting();
         VerifyWeeklyActivityConsumption();
         VerifyTaskStates();
@@ -105,6 +126,10 @@ internal static class IntegrationTests
         VerifyTaskbarPlacement();
         VerifyTaskbarAnchorIsolation();
         Console.WriteLine("Combined bridge: {0} assertions passed", _count);
+    }
+
+    private static int RunLive(string[] args)
+    {
         if (args.Length > 0 && args[0] == "--live-task")
         {
             var runtime = CompanionBridge.Read(CompanionPaths.FilePath("runtime.json"));
@@ -134,7 +159,7 @@ internal static class IntegrationTests
             using (var form = new QuotaPopupForm())
             {
                 form.ApplySettings(new AppSettings { AppearanceMode = "dark", Language = "zh", GlassEnabled = false,
-                    ActivityRange = args.Contains("--hours24") ? ActivityRange.Hours24 : ActivityRange.Hours5, ShowFiveHourQuota = !args.Contains("--hide-five-hour") });
+                    ActivityRange = args.Contains("--days30") ? ActivityRange.Days30 : args.Contains("--hours24") ? ActivityRange.Hours24 : ActivityRange.Hours5, ShowFiveHourQuota = !args.Contains("--hide-five-hour") });
                 form.ApplyResult(result);
                 var buckets = ActivityBuckets(form, DateTimeOffset.Now);
                 var data = new { running = result.IsCodexRunning, live = result.IsLiveQuota,
@@ -144,7 +169,7 @@ internal static class IntegrationTests
                     five_hour_title = CardTitle(form, result.Snapshot == null ? null : result.Snapshot.FiveHourWindow, false),
                     weekly_title = CardTitle(form, result.Snapshot == null ? null : result.Snapshot.DisplayWeeklyWindow, true),
                     activity_status = result.ActivityStatus, activity_tokens = BucketTokens(buckets), bucket_count = buckets.Count,
-                    range = args.Contains("--hours24") ? "24h" : "5h", quota_summary = QuotaSummary(form, DateTimeOffset.Now) };
+                    range = args.Contains("--days30") ? "30d" : args.Contains("--hours24") ? "24h" : "5h", quota_summary = QuotaSummary(form, DateTimeOffset.Now) };
                 Console.WriteLine(new JavaScriptSerializer().Serialize(data));
                 if (args.Length >= 2 && args[1] != "--hide-five-hour")
                 {
@@ -841,6 +866,29 @@ internal static class IntegrationTests
             .Invoke(form, new object[] { window, secondary });
     }
 
+    private static void VerifyMonthlyActivity()
+    {
+        var now = new DateTimeOffset(DateTime.Today.AddHours(12));
+        var first = new DateTimeOffset(DateTime.Today.AddDays(-29));
+        var result = new QuotaReadResult { ActivityIsRequestBased = true };
+        result.Activity.Add(new TokenActivitySample { CapturedAt = first.AddTicks(-1), Tokens = 42 });
+        result.Activity.Add(new TokenActivitySample { CapturedAt = first.ToUniversalTime(), Tokens = 3000000000L });
+        result.Activity.Add(new TokenActivitySample { CapturedAt = now.AddDays(-15), Tokens = 110 });
+        result.Activity.Add(new TokenActivitySample { CapturedAt = now, Tokens = 900 });
+        result.Activity.Add(new TokenActivitySample { CapturedAt = now.AddSeconds(1), Tokens = 1500 });
+        using (var form = new QuotaPopupForm())
+        {
+            form.ApplySettings(new AppSettings { GlassEnabled = false, ActivityRange = ActivityRange.Days30 });
+            form.ApplyResult(result);
+            var daily = ActivityBuckets(form, now);
+            Assert(daily.Count == 30 && BucketTokens(daily) == 3000001010L, "30 local dates use long totals without future activity");
+            Assert(BucketTokens(daily.Take(1).ToList()) == 3000000000L, "first local midnight is included across UTC boundaries");
+            Assert(BucketTokens(daily.Skip(14).Take(1).ToList()) == 110, "older activity stays on its own date");
+            form.ApplySettings(new AppSettings { GlassEnabled = false, ActivityRange = ActivityRange.Days7 });
+            Assert(BucketTokens(ActivityBuckets(form, now)) == 900, "seven days do not absorb the monthly baseline");
+        }
+    }
+
     private static void VerifyFiveHourActivity()
     {
         var now = DateTimeOffset.Parse("2026-10-10T12:00:00+08:00");
@@ -1075,6 +1123,17 @@ internal static class IntegrationTests
     private static void VerifyTaskbarPlacement()
     {
         int position;
+        int percent;
+        Assert(TaskbarWidgetForm.TryFitWidget(new Rectangle(0, 0, 1920, 32), true, 252, 1f, 100,
+            0, 1000, 1600, 8, out position, out percent) && percent < 100 && percent >= 70,
+            "short taskbars can display a fitted quota strip");
+        Assert(TaskbarWidgetForm.TryFitWidget(new Rectangle(0, 0, 1920, 48), true, 252, 1f, 100,
+            0, 1380, 1600, 8, out position, out percent) && percent < 100 && position >= 1388 &&
+            position + Math.Round(252 * percent / 100f) <= 1592, "limited width shrinks without covering app buttons");
+        Assert(!TaskbarWidgetForm.TryFitWidget(new Rectangle(0, 0, 1920, 48), true, 252, 1f, 100,
+            0, 1480, 1600, 8, out position, out percent), "no overlap when minimum scale still cannot fit");
+        Assert(TaskbarWidgetForm.TryFitWidget(new Rectangle(0, 0, 1920, 48), true, 252, 1f, 110,
+            0, 1000, 1600, 8, out position, out percent) && percent == 110, "preferred size returns when space reopens");
         Assert(TaskbarWidgetForm.TryFindPlacement(0, 1920, 200, 0, 803, 1611, 8, out position) &&
             position >= 811 && position + 200 <= 1603, "left-aligned taskbar leaves the whole notification area and chevron clear");
         Assert(TaskbarWidgetForm.TryFindPlacement(0, 1920, 200, 700, 1200, 1611, 8, out position) &&
@@ -1749,6 +1808,19 @@ internal static class IntegrationTests
     {
         var now = DateTimeOffset.Parse("2026-10-10T12:00:00+08:00");
         var reset = now.AddDays(4);
+        Func<int, int, QuotaUsageSample> weekly = (minutes, value) => new QuotaUsageSample {
+            CapturedAt = now.AddMinutes(minutes), WindowKey = "codex:10080", WindowMinutes = 10080,
+            RemainingPercent = value, ResetsAt = reset };
+        var live = new[] { weekly(-9, 90), weekly(-6, 80), weekly(-1, 80) };
+        var merged = SessionQuotaReader.MergeQuotaHistory(live, new[] { weekly(-5, 90), weekly(-2, 80) }, now.AddDays(-1));
+        Assert(merged.Count == 3 && merged[1].RemainingPercent == 80,
+            "stale log snapshots between live account readings cannot repeat a balance drop");
+        var earlier = weekly(-30, 94);
+        var reserve = weekly(-6, 10);
+        reserve.WindowKey = "gpt-reserve:10080";
+        merged = SessionQuotaReader.MergeQuotaHistory(live, new[] { earlier, reserve, weekly(-2000, 95) }, now.AddDays(-1));
+        Assert(merged.Count == 5 && merged[0] == earlier && merged.Contains(reserve),
+            "uncovered periods and independent quota pools retain fallback readings within range");
         var quota = new QuotaSnapshot();
         var fiveHour = new QuotaWindow { Kind = QuotaWindowKind.FiveHour, WindowMinutes = 300, Key = "codex:300", ResetsAt = now.AddHours(1) };
         quota.Windows.Add(fiveHour);

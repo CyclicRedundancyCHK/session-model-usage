@@ -12,17 +12,15 @@ namespace CodexQuotaTray
     internal sealed class SessionQuotaReader
     {
         private const int MaximumFilesToInspect = 24;
-        private const int MaximumActivityFiles = 300;
+        private const int MaximumQuotaFallbackFiles = 300;
         private const int TailBytes = 768 * 1024;
         private static readonly object QuotaProcessStartLock = new object();
         private readonly string _codexHome;
         private readonly Func<bool> _processDetector;
         private readonly string _liveQuotaHistoryPath;
-        private List<TokenActivitySample> _activityCache;
-        private List<TokenActivitySample> _activityTimelineCache;
         private List<QuotaUsageSample> _quotaHistoryCache;
         private List<QuotaUsageSample> _liveQuotaHistory;
-        private DateTimeOffset _activityCacheExpiresAt;
+        private DateTimeOffset _quotaCacheExpiresAt;
 
         public SessionQuotaReader()
             : this(ResolveCodexHome(), IsCodexProcessRunning)
@@ -45,6 +43,9 @@ namespace CodexQuotaTray
 
             try
             {
+                // The request reader includes compressed and archived sessions.
+                // Account lookup and its limited fallback must not gate the chart.
+                CompanionBridge.ApplyActivity(result);
                 var sessionsPath = Path.Combine(_codexHome, "sessions");
                 var files = Directory.Exists(sessionsPath) ? new DirectoryInfo(sessionsPath)
                     .EnumerateFiles("*.jsonl", SearchOption.AllDirectories)
@@ -68,8 +69,7 @@ namespace CodexQuotaTray
 
                 result.Snapshot = latest;
                 result.IsLiveQuota = liveSnapshot != null;
-                if (Directory.Exists(sessionsPath)) ReadActivity(sessionsPath);
-                CompanionBridge.ApplyActivity(result);
+                if (Directory.Exists(sessionsPath)) ReadFallbackQuotaHistory(sessionsPath);
 
                 if (liveSnapshot != null) RecordLiveQuotaSnapshot(liveSnapshot);
                 result.QuotaHistory = GetCombinedQuotaHistory();
@@ -97,10 +97,34 @@ namespace CodexQuotaTray
         private List<QuotaUsageSample> GetCombinedQuotaHistory()
         {
             EnsureLiveQuotaHistoryLoaded();
-            var cutoff = DateTimeOffset.Now.AddDays(-31);
-            return (_quotaHistoryCache ?? new List<QuotaUsageSample>())
-                .Concat(_liveQuotaHistory)
-                .Where(item => item.CapturedAt >= cutoff)
+            return MergeQuotaHistory(_liveQuotaHistory, _quotaHistoryCache ?? new List<QuotaUsageSample>(),
+                DateTimeOffset.Now.AddDays(-31));
+        }
+
+        internal static List<QuotaUsageSample> MergeQuotaHistory(IEnumerable<QuotaUsageSample> live,
+            IEnumerable<QuotaUsageSample> fallback, DateTimeOffset cutoff)
+        {
+            // A session can repeat an earlier balance after the account has
+            // already dropped. Interleaving the two counts the same drop twice.
+            // Fill only gaps outside the five-minute live sampling interval.
+            var merged = live.Where(item => item.CapturedAt >= cutoff).ToList();
+            var recorded = merged.GroupBy(item => new { item.WindowKey, item.WindowMinutes })
+                .ToDictionary(group => group.Key, group => group.Select(s => s.CapturedAt).OrderBy(t => t).ToList());
+            var interval = TimeSpan.FromMinutes(5);
+            foreach (var item in fallback.Where(item => item.CapturedAt >= cutoff))
+            {
+                List<DateTimeOffset> times;
+                if (recorded.TryGetValue(new { item.WindowKey, item.WindowMinutes }, out times))
+                {
+                    var index = times.BinarySearch(item.CapturedAt);
+                    if (index >= 0) continue;
+                    index = ~index;
+                    if ((index > 0 && item.CapturedAt - times[index - 1] <= interval) ||
+                        (index < times.Count && times[index] - item.CapturedAt <= interval)) continue;
+                }
+                merged.Add(item);
+            }
+            return merged
                 .GroupBy(item => new { item.CapturedAt, item.WindowKey, item.WindowMinutes })
                 .Select(group => group.Last())
                 .OrderBy(item => item.CapturedAt)
@@ -215,42 +239,25 @@ namespace CodexQuotaTray
             return true;
         }
 
-        private List<TokenActivitySample> ReadActivity(string sessionsPath)
+        private void ReadFallbackQuotaHistory(string sessionsPath)
         {
             var now = DateTimeOffset.Now;
-            if (_activityCache != null && now < _activityCacheExpiresAt)
-            {
-                return new List<TokenActivitySample>(_activityCache);
-            }
+            if (_quotaHistoryCache != null && now < _quotaCacheExpiresAt) return;
 
             var cutoffUtc = DateTime.UtcNow.AddDays(-31);
-            var activity = new List<TokenActivitySample>();
-            var activityTimeline = new List<TokenActivitySample>();
             var quotaHistory = new List<QuotaUsageSample>();
             var files = new DirectoryInfo(sessionsPath)
                 .EnumerateFiles("*.jsonl", SearchOption.AllDirectories)
                 .Where(file => file.LastWriteTimeUtc >= cutoffUtc)
                 .OrderByDescending(file => file.LastWriteTimeUtc)
-                .Take(MaximumActivityFiles);
+                .Take(MaximumQuotaFallbackFiles);
 
             foreach (var file in files)
             {
                 try
                 {
-                    TokenActivitySample latest = null;
                     foreach (var line in ReadTailLines(file.FullName))
                     {
-                        TokenActivitySample candidate;
-                        if (TryParseTokenUsageLine(line, out candidate))
-                        {
-                            candidate.SourceKey = file.FullName;
-                            candidate.SourceStartedAt = new DateTimeOffset(file.CreationTimeUtc);
-                            if (candidate.CapturedAt.UtcDateTime >= cutoffUtc)
-                                activityTimeline.Add(candidate);
-                            if (latest == null || candidate.CapturedAt >= latest.CapturedAt)
-                                latest = candidate;
-                        }
-
                         QuotaSnapshot quotaSnapshot;
                         if (TryParseTokenCountLine(line, out quotaSnapshot))
                         {
@@ -268,11 +275,6 @@ namespace CodexQuotaTray
                             }
                         }
                     }
-
-                    if (latest != null && latest.Tokens > 0 && latest.CapturedAt.UtcDateTime >= cutoffUtc)
-                    {
-                        activity.Add(latest);
-                    }
                 }
                 catch (IOException)
                 {
@@ -282,18 +284,13 @@ namespace CodexQuotaTray
                 }
             }
 
-            activity = activity.OrderBy(item => item.CapturedAt).ToList();
-            activityTimeline = activityTimeline.OrderBy(item => item.CapturedAt).ToList();
             quotaHistory = quotaHistory
                 .GroupBy(item => new { item.CapturedAt, item.WindowKey, item.WindowMinutes })
                 .Select(group => group.Last())
                 .OrderBy(item => item.CapturedAt)
                 .ToList();
-            _activityCache = activity;
-            _activityTimelineCache = activityTimeline;
             _quotaHistoryCache = quotaHistory;
-            _activityCacheExpiresAt = now.AddMinutes(5);
-            return new List<TokenActivitySample>(activity);
+            _quotaCacheExpiresAt = now.AddMinutes(5);
         }
 
         private static string ResolveCodexHome()

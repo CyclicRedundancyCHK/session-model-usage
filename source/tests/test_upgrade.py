@@ -32,7 +32,8 @@ class UpgradeTests(unittest.TestCase):
         for relative in ('.codex-plugin','skills','scripts','runtime','source'):
             (root/relative).mkdir(parents=True,exist_ok=True)
         (root/'.codex-plugin/plugin.json').write_text(json.dumps({'name':'session-model-usage','version':version}))
-        for name in ('session-usage.exe','CodexSessionUsage.exe'):
+        (root/'runtime/_internal').mkdir()
+        for name in ('session-usage.exe','CodexSessionUsage.exe','CodexUsageTray.exe','_internal/python313.dll'):
             (root/'runtime'/name).write_bytes(version.encode())
     def cli(self,cli,*arguments):
         if arguments[1]=='list':
@@ -57,6 +58,7 @@ class UpgradeTests(unittest.TestCase):
     def update(self):
         with patch.object(installer.Path,'home',return_value=self.home), \
              patch.object(installer,'find_cli',return_value='codex'), \
+             patch.object(installer,'local_plugin_list',side_effect=lambda cli: self.cli(cli, 'plugin', 'list', '--json')), \
              patch.object(installer,'cli_json',side_effect=self.cli) as cli, \
              patch.object(installer,'stop_installed') as stop, \
              patch.object(installer,'create_shortcut',return_value=self.home/'usage.lnk') as shortcut, \
@@ -87,6 +89,32 @@ class UpgradeTests(unittest.TestCase):
         with patch.object(installer,'stop_installed') as stop:
             with self.assertRaisesRegex(RuntimeError,'缺少程序'): self.update()
         stop.assert_not_called()
+    def test_missing_native_tray_prevents_upgrade_before_any_side_effects(self):
+        (self.source/'runtime/CodexUsageTray.exe').unlink()
+        with patch.object(installer,'cli_json') as cli, patch.object(installer,'stop_installed') as stop:
+            with self.assertRaisesRegex(RuntimeError,'CodexUsageTray.exe'): installer.upgrade(self.source)
+        cli.assert_not_called()
+        stop.assert_not_called()
+        self.assertTrue((self.destination/'original.txt').is_file())
+
+    def test_source_only_checkout_needs_no_stop_executable(self):
+        with patch.object(installer.subprocess, 'run') as run:
+            installer.stop_installed(self.home)
+        run.assert_not_called()
+
+    def test_local_lookup_filters_markets_without_contacting_remote_catalogs(self):
+        root = self.home/'custom'
+        manifest = root/'.agents/plugins/marketplace.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({'plugins':[{'name':'session-model-usage'}]}))
+        other = self.home/'unrelated/.agents/plugins/marketplace.json'
+        other.parent.mkdir(parents=True)
+        other.write_text('{"plugins":[{"name":"other"}]}')
+        markets = [{'name':'custom','root':str(root)}, {'name':'other','root':str(self.home/'unrelated')}]
+        with patch.object(installer,'cli_json',side_effect=[{'marketplaces':markets},{'installed':[self.entry]}]) as cli:
+            self.assertEqual(installer.local_plugin_list('codex'), {'installed':[self.entry]})
+        self.assertEqual(cli.call_count,2)
+        cli.assert_called_with('codex','plugin','list','--marketplace','custom','--json')
     def test_ambiguous_marketplace_does_not_modify_installation(self):
         with patch.object(installer.Path,'home',return_value=self.home), \
              patch.object(installer,'find_cli',return_value='codex'), \

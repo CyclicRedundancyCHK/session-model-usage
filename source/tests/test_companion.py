@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import closing
 import json
 import os
@@ -9,7 +9,8 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from session_model_usage.companion import ActivityService, Companion, publish_usage, task_titles, recent_threads
+from session_model_usage.accounting import Rollout, UsageService, zstd
+from session_model_usage.companion import ActivityService, Companion, publish_usage, task_titles, recent_threads, require_frontend
 from test_accounting import ROOT, CHILD, meta, context, record, event, usage
 
 
@@ -188,8 +189,128 @@ class ActivityTests(unittest.TestCase):
         self.write('main.jsonl', [meta(), context(), row])
         self.assertEqual(ActivityService(self.home).snapshot(self.now)['samples'], [])
 
+    def compress(self, path):
+        archive = path.with_suffix('.jsonl.zst')
+        archive.write_bytes(zstd.compress(path.read_bytes()))
+        path.unlink()
+        return archive
+
+    def test_compressed_month_history_survives_rotation_and_warm_refresh(self):
+        archived = self.home / 'archived_sessions'
+        archived.mkdir()
+        rows = [meta(), context(), record(), event(), record()]
+        for row in rows:
+            row['timestamp'] = row['timestamp'].replace('09-29', '09-01')
+        raw = self.write('old.jsonl', rows, archived)
+        service = ActivityService(self.home)
+        expected = [{'timestamp': '2026-09-01T00:00:02+00:00', 'tokens': 110}]
+        self.assertEqual(service.snapshot(self.now)['samples'], expected)
+        archive = self.compress(raw)
+        original = archive.read_bytes()
+        result = service.snapshot(self.now)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(result['samples'], expected)
+        self.assertEqual(result['schema_version'], 2)
+        with patch.object(Rollout, 'refresh', side_effect=AssertionError('unchanged archive was replayed')):
+            self.assertEqual(service.snapshot(self.now)['samples'], expected)
+            self.assertFalse(service.snapshot(self.now + timedelta(days=3))['samples'])
+        self.assertEqual(archive.read_bytes(), original)
+        self.assertFalse(raw.exists())
+        self.assertNotIn(ROOT, json.dumps(result))
+
+    def test_unreadable_archive_does_not_zero_other_sessions_or_poison_retry(self):
+        self.write('live.jsonl', [meta(), context(), record()])
+        archive = self.compress(self.write('child.jsonl', [meta(CHILD), context(), record(CHILD)]))
+        complete = archive.read_bytes()
+        service = ActivityService(self.home)
+        for damaged in (b'bad frame', complete[:-4]):
+            archive.write_bytes(damaged)
+            result = service.snapshot(self.now)
+            self.assertEqual(result['status'], 'partial')
+            self.assertEqual(sum(s['tokens'] for s in result['samples']), 110)
+        archive.write_bytes(complete)
+        restored = service.snapshot(self.now)
+        self.assertEqual(restored['status'], 'complete')
+        self.assertEqual(sum(s['tokens'] for s in restored['samples']), 220)
+
+    def test_compressed_page_uses_logical_bytes_and_does_not_double_count_sibling(self):
+        old = self.write('old.jsonl', [meta(), context(), record(), event()])
+        prefix = old.read_bytes()
+        compressed = old.with_suffix('.jsonl.zst')
+        compressed.write_bytes(zstd.compress(prefix))
+        self.assertLess(compressed.stat().st_size, len(prefix))
+        page = meta(second=10)
+        page['payload']['history_base'] = {'thread_id': ROOT, 'end_byte_offset': len(prefix),
+                                            'end_ordinal_exclusive': prefix.count(b'\n')}
+        self.write('page.jsonl', [page, context(second=11),
+            record(response='next', second=12, cumulative=usage(200, 20, 100, 8))])
+        service = ActivityService(self.home)
+        for compressed_only in (False, True):
+            if compressed_only:
+                old.unlink()
+            result = service.snapshot(self.now)
+            self.assertEqual(result['status'], 'complete')
+            self.assertEqual(sum(s['tokens'] for s in result['samples']), 220)
+            query = UsageService(self.home).query(ROOT, False)
+            self.assertEqual(query['status'], 'complete')
+            self.assertEqual(query['totals']['total_tokens'], 220)
+
+    def test_chart_counts_older_branch_once_without_changing_current_branch_query(self):
+        self.compress(self.write('old.jsonl', [meta(), context(), record(), event(),
+            record(response='shared', second=4, cumulative=usage(200,20,100,8))]))
+        page = meta(second=10)
+        page['payload']['history_base'] = {'thread_id': CHILD}
+        self.write('new.jsonl', [page, context(second=11), record(response='shared',second=12),
+            record(response='next',second=13,cumulative=usage(200,20,100,8))])
+        result = ActivityService(self.home).snapshot(self.now)
+        self.assertEqual(sum(s['tokens'] for s in result['samples']), 330)
+        self.assertEqual(UsageService(self.home).query(ROOT, False)['totals']['total_tokens'], 220)
+
+    def test_index_with_precompression_path_and_replaced_multiframe_archive(self):
+        raw = self.write('old.jsonl', [meta(), context(), record(), event()])
+        with closing(sqlite3.connect(self.home/'state_5.sqlite')) as db, db:
+            db.execute('CREATE TABLE threads (id TEXT, rollout_path TEXT)')
+            db.execute('INSERT INTO threads VALUES (?, ?)', (ROOT, str(raw)))
+        archive = self.compress(raw)
+        service = UsageService(self.home)
+        self.assertEqual(service.query(ROOT, False)['totals']['total_tokens'], 110)
+        more = record(response='next',second=5,cumulative=usage(200,20,100,8))
+        archive.write_bytes(archive.read_bytes() + zstd.compress((json.dumps(more)+'\n').encode()))
+        self.assertEqual(service.query(ROOT, False)['totals']['total_tokens'], 220)
+        self.assertEqual(service.query(ROOT, False)['totals']['total_tokens'], 220)
+
+    def test_activity_has_no_latest_file_count_cap(self):
+        for index in range(305):
+            owner = RecentThreadTests.owner(index)
+            self.compress(self.write(f'{index}.jsonl', [meta(owner), context(), record(owner)]))
+        result = ActivityService(self.home).snapshot(self.now)
+        self.assertEqual(sum(s['tokens'] for s in result['samples']), 305 * 110)
+
 
 class BridgeLifecycleTests(unittest.TestCase):
+    def test_missing_frozen_tray_is_actionable(self):
+        with patch('session_model_usage.companion.sys.frozen', True, create=True), \
+                patch('session_model_usage.companion.frontend_path', return_value=Path('missing.exe')):
+            with self.assertRaisesRegex(RuntimeError, 'CodexUsageTray.exe'):
+                require_frontend()
+
+    def test_tray_fallback_waits_for_matching_heartbeat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            companion = Companion('run', Path(folder), home=Path(folder))
+            companion.next_activity = companion.next_metadata = companion.next_titles = float('inf')
+            companion.process = Mock(pid=123)
+            companion.process.poll.return_value = None
+            companion.frontend_started = time.monotonic()
+            try:
+                heartbeat = {'run_id': 'old', 'pid': 123, 'heartbeat': time.time()}
+                with patch('session_model_usage.companion.read_json', return_value=heartbeat):
+                    self.assertFalse(companion.tick())
+                    heartbeat['run_id'] = 'run'
+                    self.assertTrue(companion.tick())
+            finally:
+                companion.process.poll.return_value = 0
+                companion.close()
+
     def test_metadata_capture_runs_without_current_chat_or_fresh_frontend(self):
         with tempfile.TemporaryDirectory() as folder:
             companion = Companion('run', Path(folder), home=Path(folder))

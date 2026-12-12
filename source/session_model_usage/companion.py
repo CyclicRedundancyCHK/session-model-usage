@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from .accounting import Rollout, UsageService
+from .accounting import Rollout, UsageService, file_signature
 from .diagnostics import record
 from .platform_win import hidden_startup, state_directory, running_apps
 from .runtime_io import atomic_json, read_json
@@ -105,6 +105,19 @@ def frontend_path() -> Path:
     return Path(__file__).resolve().parents[2] / ".build" / "quota" / "CodexUsageTray.exe"
 
 
+def require_frontend():
+    if frontend_path().is_file():
+        return
+    if not getattr(sys, "frozen", False):
+        script = Path(__file__).resolve().parents[2] / "scripts" / "build_quota.py"
+        if script.is_file():
+            built = subprocess.run([sys.executable, str(script), "--tray-only"],
+                                   capture_output=True, timeout=90, startupinfo=hidden_startup())
+            if not built.returncode and frontend_path().is_file():
+                return
+    raise RuntimeError("缺少任务栏额度组件 CodexUsageTray.exe，请重新运行“安装插件.cmd”安装完整版本。")
+
+
 def quota_executable() -> str:
     """Prefer the CLI shipped alongside a verified running desktop app."""
     for app in running_apps():
@@ -132,48 +145,86 @@ class ActivityService:
     def __init__(self, home=None):
         self.service = UsageService(home)
         self.cancelled = threading.Event()
+        self.archives = {}
 
     def snapshot(self, now=None) -> dict:
         now = now or datetime.now(timezone.utc)
         cutoff = now - timedelta(days=31)
         service = self.service
         service._fallback("")  # Refresh the bounded-header catalog, including archives.
-        samples, warnings, skipped, active = [], set(), 0, set()
-        owners = list(service.catalog.items())
-        for owner, header in owners:
+        grouped, warnings, skipped, active = {}, set(), 0, set()
+        archives = {}
+        for unreadable in service.catalog_unreadable:
+            try:
+                if unreadable.stat().st_mtime < cutoff.timestamp():
+                    continue
+            except OSError:
+                pass
+            warnings.add("部分本地活动记录暂不可读")
+        # A continuation may abandon one branch or start from a different
+        # parent. The chart covers *all* local requests, even ones outside
+        # the visible branch. Only restore legacy deltas on the verified chain.
+        # On other pages require a dated, owned response ID and deduplicate it
+        # against the chain. Never add a counter baseline from an old page.
+        current = [Path(h["rollout_path"]) for h in service.catalog.values()]
+        previous = service.catalog_paths.keys() - set(current)
+        seen = {}
+        for path in current + sorted(previous):
             if self.cancelled.is_set():
                 break
-            path = Path(header["rollout_path"])
+            header = service.catalog_paths[path]
+            owner = header["id"]
             try:
-                if datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) < cutoff:
+                stat = path.stat()
+                if stat.st_mtime < cutoff.timestamp():
                     continue
-                history, gaps = service._history(path, owner)
-                key = (owner, str(path), tuple(history))
-                active.add(key)
-                parser = service.parsers.setdefault(key, Rollout(path, owner, history))
-                parser.refresh()
-                entries, issues = parser.entries()
-                warnings.update(gaps + issues)
-                for entry in entries:
-                    if entry.recorded_at is None:
-                        skipped += entry.usage.total_tokens
-                    elif cutoff <= entry.recorded_at <= now:
-                        samples.append({"timestamp": entry.recorded_at.isoformat(),
-                                        "tokens": entry.usage.total_tokens})
-            except OSError:
+                history, gaps = ([], []) if path in previous else service._history(path, owner, catalog_header=header)
+                key = (owner, path, tuple((p, limit, file_signature(p.stat())) for p, limit in history))
+                if path.suffix == ".zst":
+                    # Keep only dated counts for sealed logs. Re-check the
+                    # rolling window even if no file has changed since startup.
+                    key += (file_signature(stat),)
+                    cached = self.archives.get(key)
+                    if cached is None:
+                        cached = self._counts(Rollout(path, owner, history))
+                    archives[key] = cached
+                    counts, issues = cached
+                else:
+                    active.add(key)
+                    parser = service.parsers.setdefault(key, Rollout(path, owner, history))
+                    counts, issues = self._counts(parser)
+                if path not in previous:
+                    warnings.update(gaps + issues)
+                for stamp, tokens, response_id in counts:
+                    if path in previous and (stamp is None or not response_id):
+                        continue
+                    if response_id:
+                        request = (owner, response_id)
+                        if request in seen:
+                            if tokens != seen[request]:
+                                warnings.add("相同请求在不同日志中的用量不一致，仅保留首次记录")
+                            continue
+                        seen[request] = tokens
+                    if stamp is None:
+                        skipped += tokens
+                    elif cutoff <= stamp <= now:
+                        grouped[stamp] = grouped.get(stamp, 0) + tokens
+            except (OSError, ValueError, TypeError, OverflowError):
                 warnings.add("部分本地活动记录暂不可读")
         service.parsers = {key: value for key, value in service.parsers.items() if key in active}
-        # Bound IPC size by aggregating identical timestamps without losing tokens.
-        grouped = {}
-        for sample in samples:
-            key = sample["timestamp"]
-            grouped[key] = grouped.get(key, 0) + sample["tokens"]
+        self.archives = archives
         if skipped:
             warnings.add("累计缺口没有明确请求时间，未分配到活动图表")
-        return {"schema_version": 1, "captured_at": now.timestamp(),
+        return {"schema_version": 2, "captured_at": now.timestamp(),
                 "status": "partial" if warnings else "complete",
-                "samples": [{"timestamp": k, "tokens": v} for k, v in sorted(grouped.items())],
+                "samples": [{"timestamp": k.isoformat(), "tokens": v} for k, v in sorted(grouped.items())],
                 "unbucketed_tokens": skipped, "warnings": sorted(warnings)}
+
+    @staticmethod
+    def _counts(parser):
+        parser.refresh()
+        entries, issues = parser.entries()
+        return [(e.recorded_at, e.usage.total_tokens, e.response_id) for e in entries], issues
 
 
 class Companion:
@@ -207,6 +258,7 @@ class Companion:
         if self.metadata_pending is None and now >= self.next_metadata:
             self.metadata_pending = self.metadata_pool.submit(self.activity.service.request_metadata.capture)
             self.next_metadata = now + 2
+        fresh = False
         if self.process is not None and self.process.poll() is None:
             heartbeat = read_json(self.folder / 'frontend.json')
             fresh = (heartbeat.get('run_id') == self.run_id and heartbeat.get('pid') == self.process.pid
@@ -230,7 +282,7 @@ class Companion:
             self.process = None
             self.failures += 1
             self.next_start = now + (1, 2, 4, 8, 15)[min(self.failures - 1, 4)]
-        if self.process is None and now >= self.next_start and frontend_path().is_file():
+        if self.process is None and now >= self.next_start:
             import psutil
             environment = {**os.environ, "SESSION_USAGE_STATE_DIR": str(self.folder),
                            "SESSION_USAGE_QUOTA_CLI": quota_executable()}
@@ -249,13 +301,14 @@ class Companion:
                 atomic_json(self.folder / "activity.json", self.pending.result())
             except Exception as error:
                 record("activity_read_failed", error, folder=self.folder)
-                atomic_json(self.folder / "activity.json", {"schema_version": 1, "captured_at": time.time(),
+                atomic_json(self.folder / "activity.json", {"schema_version": 2, "captured_at": time.time(),
                     "status": "partial", "samples": [], "warnings": ["活动读取失败，稍后自动重试"]})
             self.pending = None
             self.next_activity = now + 300
         if self.pending is None and now >= self.next_activity:
             self.pending = self.pool.submit(self.activity.snapshot)
-        return self.process is not None and self.process.poll() is None
+        # Keep the fallback tray until the native UI has actually initialized.
+        return fresh and self.process is not None and self.process.poll() is None
 
     def close(self):
         self.closing = True

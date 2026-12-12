@@ -1,6 +1,6 @@
 {
   "name": "session-model-usage",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "统一查看 Codex 账号额度、会话和子智能体的模型 token 用量，提供任务栏数字条与输入栏悬浮条。",
   "author": {
     "name": "CyclicRedundancyCHK"
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Codex 用量助手",
     "shortDescription": "账号额度与会话模型用量共用一个托盘入口。",
-    "longDescription": "只读本地会话记录，汇总主会话和子智能体。用量条位于权限与背景信息控件之间，点击展开模型、推理强度与 Fast 请求设置卡片。独立托盘工具可与官方 Codex 按任意顺序启动，关闭重开后自动连接，支持深浅主题。",
+    "longDescription": "用量助手包含账号额度概览、任务栏数字条和输入栏会话统计。Windows 用户首次安装后可说“启动任务栏额度条”，或双击安装插件.cmd 完成安装。GitHub 源码版首次启动时获取同版本 Windows 安装包并校验。支持本机压缩会话历史、子智能体和 Fast 请求统计。",
     "developerName": "CyclicRedundancyCHK",
     "category": "Productivity",
     "capabilities": [
@@ -18,7 +18,7 @@
     ],
     "defaultPrompt": [
       "查看这个会话各模型用了多少 token。",
-      "启动会话用量悬浮条。",
+      "启动任务栏额度条和会话用量悬浮条。",
       "停止会话用量悬浮条。"
     ]
   }

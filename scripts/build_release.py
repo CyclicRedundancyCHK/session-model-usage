@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -26,7 +27,7 @@ TEXT_SUFFIXES = {".py", ".cs", ".md", ".json", ".toml", ".yml", ".yaml", ".ps1",
 def inspect_public_file(path: Path) -> None:
     if path.is_symlink() or path.name.lower() in ("auth.json", "credentials.json", "hosts.yml", ".env"):
         raise ValueError(f"Private or linked file refused: {path.name}")
-    if path.suffix.lower() in (".sqlite", ".jsonl", ".log", ".pyc"):
+    if path.suffix.lower() in (".sqlite", ".jsonl", ".zst", ".log", ".pyc"):
         raise ValueError(f"Private/generated file refused: {path.name}")
     if path.suffix.lower() not in TEXT_SUFFIXES:
         return
@@ -52,6 +53,39 @@ def public_files(root: Path) -> list[Path]:
 def checksum(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_runtime(staging: Path, version: str) -> None:
+    """Exercise the shipped archive decoder and the Windows PowerShell entry point."""
+    if sys.version_info >= (3, 14):
+        from compression import zstd
+    else:
+        from backports import zstd
+    with tempfile.TemporaryDirectory() as folder:
+        home = Path(folder)
+        (home / 'archived_sessions').mkdir()
+        owner = '00000000-0000-0000-0000-000000000001'
+        usage = {'input_tokens': 100, 'output_tokens': 7, 'total_tokens': 107}
+        rows = [
+            {'type': 'session_meta', 'payload': {'id': owner}},
+            {'type': 'token_usage_record', 'timestamp': '2026-01-01T00:00:00Z',
+             'payload': {'thread_id': owner, 'response_id': 'build-test', 'usage': usage}},
+        ]
+        raw = ''.join(json.dumps(row) + '\n' for row in rows).encode()
+        (home / 'archived_sessions/test.jsonl.zst').write_bytes(zstd.compress(raw))
+        env = {**os.environ, 'CODEX_HOME': folder, 'SESSION_USAGE_STATE_DIR': folder}
+        cli = staging / 'runtime/session-usage.exe'
+        checked = subprocess.run([str(cli), '--version'], capture_output=True, text=True,
+                                 timeout=30, env=env, check=True)
+        if checked.stdout.strip() != version:
+            raise RuntimeError('CLI and manifest versions do not match')
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
+                                 'Bypass', '-File', str(staging/'scripts/session-usage.ps1'),
+                                 '-Action', 'query', '-ThreadId', owner, '-MainOnly'],
+                                cwd=staging, env=env, capture_output=True, timeout=45)
+        if result.returncode or json.loads(result.stdout.decode('utf-8-sig'))['totals']['total_tokens'] != 107:
+            raise RuntimeError('Packaged tray or compressed log check failed: ' +
+                               result.stderr.decode('utf-8', errors='replace')[:600])
 
 
 def main() -> int:
@@ -105,11 +139,13 @@ def main() -> int:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, destination)
             staged.append(destination)
+    verify_runtime(staging, version)
     validation = staging/"validation-summary.json"
     native_validation = json.loads((build/"quota/test-summary.json").read_text(encoding="utf-8"))
     validation.write_text(json.dumps({"version":version,"platform":"Windows x64",
         "python":platform.python_version(),"offline_tests_passed":count,
         "native_checks":native_validation,
+        "packaged_tray_and_compressed_query":"passed",
         "public_file_audit":"passed","no_validation_model_requests":True,
         "real_user_logs_included":False,"private_test_profiles_included":False},indent=2)+"\n",encoding="utf-8")
     staged.append(validation)

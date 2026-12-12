@@ -7,11 +7,12 @@ description: 查询 Codex 会话及子智能体的模型 token 用量与整合�
 
 此插件的 Windows 程序与查询入口共用统计核心。插件根目录是本文件上方的 `../..`，运行根目录内的 `scripts/session-usage.ps1`。
 
+- 通过 GitHub 源码安装并且没有运行程序时，首次明确要求启动可用 `-Action launch`。脚本会使用已安装的同版本程序，或下载并校验同版本的 GitHub 完整包。单独查询和状态检查不下载程序。
 - 查询当前会话：`& '<插件根目录>/scripts/session-usage.ps1' -Action query`。脚本使用 `CODEX_THREAD_ID`，可通过 `-ThreadId '<会话 UUID>'` 指定其他会话；`-MainOnly` 只统计主会话。
 - 启动悬浮条：使用 `-Action launch`。这是独立托盘工具；与官方 Codex 可以按任意顺序启动，普通启动没有调试端口时自动使用 Windows 辅助功能与当前进程的窗口路由日志。Codex 关闭后工具保持待机，官方图标重新打开后自动连接。`ambiguous_host` 表示多个主进程，程序等待唯一实例，不猜测会话。不要强制结束应用或正在运行的任务。
 - 查看悬浮条状态：使用 `-Action status`。`running` 表示管理进程运行，待机时 `overlay_visible=false`；`healthy` 表示心跳新鲜。
-- 账号额度：整合版 `status.frontend` 提供 `five_hour_remaining`、`weekly_remaining`、`quota_live` 和 `healthy`。余额为剩余百分比，空值表示不可用。前端不健康或 `quota_live=false` 时不能当作实时额度；额度页显示缓存来源与更新时间。额度与本地 token 不能互相换算，不把账号额度称为当前会话 token 用量。
-- 同一个托盘提供“账号额度”和“当前会话用量”，任务栏数字条显示账号额度，输入栏旁悬浮条显示当前会话 token。停止操作退出两部分，保持 Codex 运行。活动图表复用会话统计引擎；无请求时间的累计缺口不猜测时间桶，保留部分记录标记。
+- 账号额度：整合版 `status.frontend` 提供 `five_hour_remaining`、`weekly_remaining`、`quota_live` 和 `healthy`。任务栏可见性以 `frontend.widget_visible` 和 `frontend.widget_display.actual_visible` 为准，隐藏原因见 `frontend.widget_display.reason`。余额为剩余百分比，空值表示不可用。前端不健康或 `quota_live=false` 时不能当作实时额度；额度页显示缓存来源与更新时间。额度与本地 token 不能互相换算，不把账号额度称为当前会话 token 用量。
+- 同一个托盘提供“账号额度”和“当前会话用量”，任务栏数字条显示账号额度，输入栏旁悬浮条显示当前会话 token。停止操作退出两部分，保持 Codex 运行。活动图表读取本机普通和压缩归档日志，按请求时间汇总。30 天为含今天在内的 30 个本地日期，旧分支独立请求也计入图表。无请求时间的累计缺口不猜测时间桶，保留部分记录标记。
 - 用户可在额度页的“设置”中开关“显示 5 小时余额”，偏好自动保存且默认开启。关闭后任务栏、额度卡片和托盘提示只显示每周或备用余额，5 小时 token 图表仍可查看；该开关不改变 `status.frontend` 返回的真实额度数据。
 - 任务栏各自余额下方直接显示小号重置倒计时，如 `3h26m`、`4d12h`，保持原有尺寸。5 小时显示开关同步控制其倒计时；周或备用倒计时使用对应额度的重置时间，缺失显示 `--`，到期显示“待刷新”（英文 `due`），不据此宣称余额已重置。可见且有重置时间时每 15 秒本地刷新，隐藏时停止。
 - 活动图表的 5 小时与 24 小时页显示所选时段的周额度消耗；5 小时页有短周期额度时同时显示其消耗，24 小时页及其悬停明细只使用周额度。消耗来自额度历史变化，缺少记录显示 `--`，不能用 token 换算。

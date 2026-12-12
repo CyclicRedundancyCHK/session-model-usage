@@ -111,6 +111,7 @@ namespace CodexQuotaTray
         private string _anchorReadStatus = "pending";
         private bool _active;
         private float _dpiScale = 1f;
+        private int _fittedPercent = 130;
         private AppSettings _settings = new AppSettings();
         private ThemePalette _palette;
         private IntPtr _taskbarHandle;
@@ -509,7 +510,8 @@ namespace CodexQuotaTray
             var monitor = Screen.FromHandle(taskbar).Bounds;
             var taskbarRectangle = Rectangle.FromLTRB(taskbarBounds.Left, taskbarBounds.Top, taskbarBounds.Right, taskbarBounds.Bottom);
             var visibleTaskbar = Rectangle.Intersect(monitor, taskbarRectangle);
-            if (!IsWindowVisible(taskbar) || visibleTaskbar.Width < Width || visibleTaskbar.Height < Height)
+            var minimum = GraphicsExtensions.ScaleSize(new Size(GetBaseWidth(), BaseHeight), _dpiScale * .7f);
+            if (!IsWindowVisible(taskbar) || visibleTaskbar.Width < minimum.Width || visibleTaskbar.Height < minimum.Height)
             {
                 SuppressDisplay("taskbar_hidden");
                 return;
@@ -542,20 +544,24 @@ namespace CodexQuotaTray
 
             var horizontal = taskbarWidth >= taskbarHeight;
             var gap = Math.Max(8, (int)Math.Round(8 * _dpiScale));
-            int position;
-            if (!hasTray || !hasTaskButtons || !TryFindPlacement(
-                horizontal ? taskbarBounds.Left : taskbarBounds.Top,
-                horizontal ? taskbarBounds.Right : taskbarBounds.Bottom,
-                horizontal ? Width : Height,
+            int position, fitted;
+            if (!hasTray || !hasTaskButtons || !TryFitWidget(visibleTaskbar, horizontal, GetBaseWidth(),
+                _dpiScale, _settings.WidgetScalePercent,
                 horizontal ? taskButtonBounds.Left : taskButtonBounds.Top,
                 horizontal ? taskButtonBounds.Right : taskButtonBounds.Bottom,
-                horizontal ? trayBounds.Left : trayBounds.Top, gap, out position))
+                horizontal ? trayBounds.Left : trayBounds.Top, gap, out position, out fitted))
             {
                 SuppressDisplay(!hasTaskButtons ? "task_buttons_unavailable" : !hasTray ? "notifications_unavailable" : "no_free_space");
                 return;
             }
-            var x = horizontal ? position : taskbarBounds.Left + Math.Max(0, (taskbarWidth - Width) / 2);
-            var y = horizontal ? taskbarBounds.Top + Math.Max(0, (taskbarHeight - Height) / 2) : position;
+            if (_fittedPercent != fitted)
+            {
+                _fittedPercent = fitted;
+                ApplyScaledSize();
+                Invalidate();
+            }
+            var x = horizontal ? position : visibleTaskbar.Left + (visibleTaskbar.Width - Width) / 2;
+            var y = horizontal ? visibleTaskbar.Top + (visibleTaskbar.Height - Height) / 2 : position;
 
             NativeRect currentBounds;
             const int extendedStyle = -20;
@@ -611,6 +617,23 @@ namespace CodexQuotaTray
             return client.Width > 0 && client.Height > 0 &&
                 client.Left <= monitor.Left + 1 && client.Top <= monitor.Top + 1 &&
                 client.Right >= monitor.Right - 1 && client.Bottom >= monitor.Bottom - 1;
+        }
+
+        // Honor the preferred size whenever it fits. On short or crowded
+        // taskbars shrink only within the existing slider range, never persist it.
+        internal static bool TryFitWidget(Rectangle bar, bool horizontal, int baseWidth, float dpi, int preferred,
+            int buttonsStart, int buttonsEnd, int notificationsStart, int gap, out int position, out int percent)
+        {
+            position = 0;
+            for (percent = preferred; percent >= 70; percent--)
+            {
+                var size = GraphicsExtensions.ScaleSize(new Size(baseWidth, BaseHeight), dpi * percent / 100f);
+                if (size.Width > bar.Width || size.Height > bar.Height) continue;
+                if (TryFindPlacement(horizontal ? bar.Left : bar.Top, horizontal ? bar.Right : bar.Bottom,
+                    horizontal ? size.Width : size.Height, buttonsStart, buttonsEnd, notificationsStart,
+                    gap, out position)) return true;
+            }
+            return false;
         }
 
         internal static bool TryFindPlacement(int start, int end, int extent, int buttonsStart,
@@ -886,6 +909,7 @@ namespace CodexQuotaTray
                 visibility_requested = _visibilityRequested, window_handle = IsHandleCreated ? Handle.ToInt64() : 0,
                 window_alive = !IsDisposed && IsHandleCreated && IsWindow(Handle),
                 managed_visible = Visible, actual_visible = ActualVisible,
+                fitted_scale_percent = Math.Min(_settings.WidgetScalePercent, _fittedPercent),
                 anchor_age_seconds = _dynamicAnchorCapturedAt == DateTime.MinValue ? (double?)null : (DateTime.UtcNow - _dynamicAnchorCapturedAt).TotalSeconds,
                 anchor_read_status = _anchorReadStatus, anchor_read_running = _dynamicAnchorRefreshRunning != 0,
                 ignored_close_count = _ignoredCloseCount, handle_recovery_count = _handleRecoveryCount,
@@ -1161,7 +1185,7 @@ namespace CodexQuotaTray
 
         private float GetDrawingScale()
         {
-            return _dpiScale * _settings.WidgetScalePercent / 100f;
+            return _dpiScale * Math.Min(_settings.WidgetScalePercent, _fittedPercent) / 100f;
         }
 
         private Size GetScaledSize()

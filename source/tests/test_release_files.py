@@ -16,6 +16,10 @@ class ReleaseFilesTests(unittest.TestCase):
             path.write_text("{}")
             with self.assertRaises(ValueError):release.inspect_public_file(path)
 
+    def test_compressed_session_logs_cannot_enter_the_release(self):
+        with self.assertRaises(ValueError):
+            release.inspect_public_file(Path("archived.jsonl.zst"))
+
     def test_real_conversation_identifier_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/"record.json"

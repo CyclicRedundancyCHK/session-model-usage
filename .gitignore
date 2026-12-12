@@ -9,6 +9,7 @@ __pycache__/
 *.log
 *.sqlite*
 *.jsonl
+*.jsonl.zst
 .env
 auth.json
 credentials.json

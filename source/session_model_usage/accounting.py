@@ -1,14 +1,20 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 from typing import Any
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:
+    from backports import zstd
 
 from .metadata import TurnMetadata, fields, fast_mode
 from .request_metadata import RequestMetadata
@@ -105,6 +111,25 @@ def recorded_effort(data: dict) -> str | None:
     return effort(data.get("reasoning_effort", data.get("effort")))
 
 
+@contextmanager
+def open_rollout(path: Path):
+    """All offsets and history boundaries are in the original JSONL byte stream."""
+    if path.suffix != ".zst":
+        with path.open("rb") as stream:
+            yield stream
+        return
+    try:
+        # Cap the decoder's window at 128 MiB, independent of archive length.
+        with zstd.open(path, "rb", options={zstd.DecompressionParameter.window_log_max: 27}) as stream:
+            yield stream
+    except (EOFError, zstd.ZstdError) as error:
+        raise OSError("压缩会话日志不完整或不可读取") from error
+
+
+def file_signature(stat: os.stat_result) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 class Rollout:
     """Incremental parser. Discards prose and keeps only accounting metadata."""
 
@@ -114,7 +139,7 @@ class Rollout:
         self.history_loaded = False
         self.offset = 0
         self.pending = b""
-        self.identity: tuple[int, int] | None = None
+        self.identity: tuple[int, ...] | None = None
         self.created: datetime | None = None
         self.forked = False
         self.metadata = TurnMetadata()
@@ -128,19 +153,21 @@ class Rollout:
 
     def refresh(self) -> None:
         stat = self.path.stat()
-        identity = (stat.st_dev, stat.st_ino)
-        if (self.identity is not None and identity != self.identity) or stat.st_size < self.offset:
-            path, owner = self.path, self.thread_id
-            self.__init__(path, owner, self.history)
+        compressed = self.path.suffix == ".zst"
+        # A changed archive must be replayed. Never seek a compressed file
+        # using a physical byte count or append its contents to an old parse.
+        identity = file_signature(stat) if compressed else (stat.st_dev, stat.st_ino)
+        if compressed and self.identity == identity:
+            return
+        if (self.identity is not None and identity != self.identity) or (not compressed and stat.st_size < self.offset):
+            self.__init__(self.path, self.thread_id, self.history)
         self.identity = identity
         if not self.history_loaded:
             self.history_loaded = True
             for path, limit in self.history:
                 try:
-                    if path.stat().st_size < limit:
-                        raise OSError("history prefix truncated")
                     pending = b""
-                    with path.open("rb") as handle:
+                    with open_rollout(path) as handle:
                         remaining = limit
                         while remaining:
                             chunk = handle.read(min(1024 * 1024, remaining))
@@ -153,16 +180,25 @@ class Rollout:
                         self.warning_set.add("分页历史边界不是完整记录，统计不完整")
                 except OSError:
                     self.warning_set.add("分页历史前缀不可读取，统计不完整")
-        if stat.st_size == self.offset:
+        if not compressed and stat.st_size == self.offset:
             return
-        with self.path.open("rb") as handle:
-            handle.seek(self.offset)
-            while chunk := handle.read(1024 * 1024):
-                self.offset += len(chunk)
-                lines = (self.pending + chunk).split(b"\n")
-                self.pending = lines.pop()
-                for line in lines:
-                    self.feed_line(line)
+        try:
+            with open_rollout(self.path) as handle:
+                if self.offset:
+                    handle.seek(self.offset)
+                while chunk := handle.read(1024 * 1024):
+                    self.offset += len(chunk)
+                    lines = (self.pending + chunk).split(b"\n")
+                    self.pending = lines.pop()
+                    for line in lines:
+                        self.feed_line(line)
+                if compressed and self.pending:
+                    self.warning_set.add("压缩会话日志末行不完整")
+                    self.pending = b""
+        except OSError:
+            if compressed:
+                self.__init__(self.path, self.thread_id, self.history)
+            raise
 
     def feed_line(self, line: bytes) -> None:
         # Never retain message text, tool arguments, credentials, or full raw rows.
@@ -418,7 +454,7 @@ def codex_home() -> Path:
 
 def session_header(path: Path) -> dict | None:
     """Read only a bounded header and retain no instructions or message text."""
-    with path.open("rb") as handle:
+    with open_rollout(path) as handle:
         for _ in range(3):
             line = handle.readline(262145)
             if len(line) > 262144:
@@ -456,14 +492,17 @@ class UsageService:
         self.catalog: dict[str, dict] = {}
         self.catalog_files: dict[Path, tuple[tuple, dict | None]] = {}
         self.catalog_paths: dict[Path, dict] = {}
+        self.catalog_unreadable: set[Path] = set()
         self.prefix_checks: dict[tuple, bool] = {}
         self.request_metadata = RequestMetadata(self.home)
 
-    def _history(self, path: Path, owner: str):
-        try:
-            header = session_header(path)
-        except OSError:
-            return [], []  # The regular reader will report the unreadable log.
+    def _history(self, path: Path, owner: str, *, catalog_header=None):
+        header = catalog_header
+        if header is None:
+            try:
+                header = session_header(path)
+            except OSError:
+                return [], []  # The regular reader will report the unreadable log.
         if not header or not header.get("history_base"):
             return [], []
         if header["id"] != owner:
@@ -473,7 +512,8 @@ class UsageService:
         # A different thread's prefix supplies context, not this thread's usage.
         if header["history_base"].get("thread_id") != owner:
             return [], []
-        self._fallback(owner)  # Populate a catalog retaining all rotated paths.
+        if catalog_header is None:
+            self._fallback(owner)  # Populate a catalog retaining all rotated paths.
         history, visited = [], {path}
         for _ in range(16):
             base = header.get("history_base")
@@ -490,19 +530,18 @@ class UsageService:
                     continue
                 try:
                     stat = candidate.stat()
-                    if stat.st_size < limit: continue
-                    key = (candidate, stat.st_ino, stat.st_size, stat.st_mtime_ns, limit, ordinal)
+                    if candidate.suffix != ".zst" and stat.st_size < limit: continue
+                    key = (candidate, file_signature(stat), limit, ordinal)
                     if key not in self.prefix_checks:
-                        with candidate.open("rb") as stream:
-                            stream.seek(limit - 1)
-                            boundary = stream.read(1) == b"\n"
-                            stream.seek(0)
+                        with open_rollout(candidate) as stream:
+                            boundary = False
                             remaining, count = limit, 0
-                            while boundary and remaining:
+                            while remaining:
                                 chunk = stream.read(min(1024 * 1024, remaining))
                                 if not chunk: break
                                 remaining -= len(chunk)
                                 count += chunk.count(b"\n")
+                                boundary = chunk.endswith(b"\n")
                         self.prefix_checks[key] = boundary and remaining == 0 and count == ordinal
                     if self.prefix_checks[key]: candidates.append((candidate, old))
                 except OSError:
@@ -599,33 +638,44 @@ class UsageService:
         # messages. A rescan still discovers newly created/archived child logs.
         catalog = {}
         catalog_paths = {}
+        self.catalog_unreadable.clear()
         for folder in (self.home / "sessions", self.home / "archived_sessions"):
             if not folder.exists():
                 continue
             for current, directories, files in os.walk(folder, followlinks=False):
                 directories[:] = [d for d in directories if not (Path(current) / d).is_symlink()
                                   and not getattr(os.path, "isjunction", lambda _: False)(str(Path(current) / d))]
+                names = set(files)
                 for filename in files:
-                    if filename.endswith(".jsonl"):
+                    if filename.endswith((".jsonl", ".jsonl.zst")):
                         path = Path(current) / filename
                         if path.is_symlink():
                             continue
+                        # During compression the live file and its sibling can
+                        # coexist. They are one page, not competing prefixes.
+                        if path.suffix == ".zst" and path.with_suffix("").name in names:
+                            raw = path.with_suffix("")
+                            if not raw.is_symlink() and raw.is_file():
+                                continue
                         try:
                             stat = path.stat()
-                            signature = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                            signature = file_signature(stat)
                             cached = self.catalog_files.get(path)
                             if cached and cached[0] == signature:
                                 header = cached[1]
                             else:
                                 header = session_header(path)
                                 self.catalog_files[path] = (signature, header)
-                            if header:
+                            if not header:
+                                self.catalog_unreadable.add(path)
+                            else:
                                 catalog_paths[path] = header
                                 old = catalog.get(header["id"])
                                 if old is None or (header["created"] and
                                         (not old["created"] or header["created"] > old["created"])):
                                     catalog[header["id"]] = header
                         except OSError:
+                            self.catalog_unreadable.add(path)
                             continue
         self.catalog = catalog
         self.catalog_paths = catalog_paths

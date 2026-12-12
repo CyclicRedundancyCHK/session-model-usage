@@ -1,31 +1,46 @@
 # Codex 用量助手
 
-Windows 上统一的 Codex 会话统计与账号额度工具。结合 [CodexQuotaTray](https://github.com/SYD-Official/CodexQuotaTray) 的额度能力和本项目的会话、子智能体统计，用本项目独立设计的任务栏额度条和托盘概览，一个启动器与一个托盘入口同时提供两类功能。
+Windows 上的 Codex 账号额度和会话用量工具。任务栏显示余额、重置倒计时和任务状态，点击余额或系统托盘图标打开额度概览。输入栏旁的用量条显示当前会话及其子智能体的 token 明细。
 
-当前正式版本为 **0.2.6**，修复任务栏数字条被遮挡、窗口丢失或所有者挂接失败后的显示恢复，并改进通知区域避让、全屏隐藏及窗口重连。保留回答后 Ask 提示清理和日志轮换后的重连修复。保留此前安装与升级修复：修复新电脑安装时插件市场路径无法识别、首次安装失败后重试报“无法唯一确定现有插件市场”，以及 Windows 暂存目录短暂占用导致升级回滚的问题。保留多模型 Fast 提交等级留存、完成会话移出最近列表后的提示清理，以及额度查询连接隔离与 UTF-8 管道兼容修复。右键菜单与最近会话菜单共用圆角主题样式，任务状态按 Err、Ask、Finish、Working 的优先级跨会话汇总。任务栏余额下方直接显示重置倒计时，保持原有尺寸；“显示 5 小时余额”开关同步控制 5 小时倒计时。最近会话菜单与输入栏 token 明细均支持再次点击入口或点击外部空白区域收起；任务栏悬停详情使用统一的圆角主题卡片。最近会话名称与 Codex 一致，最多 12 个字符，超出用省略号，不显示会话 ID。保留最近 6 个会话跳转、Micro 连续鼠标切换修复、Working / Ask / Finish / Err 状态提示和用量统计。完整 Windows 安装包及 SHA-256 校验文件见 [GitHub Release](https://github.com/CyclicRedundancyCHK/session-model-usage/releases/tag/v0.2.6)，也可从源码构建。
+[下载 v0.2.7 完整安装包（Windows x64）](https://github.com/CyclicRedundancyCHK/session-model-usage/releases/download/v0.2.7/session-model-usage-v0.2.7-windows-x64.zip) · [SHA-256 校验文件](https://github.com/CyclicRedundancyCHK/session-model-usage/releases/download/v0.2.7/session-model-usage-v0.2.7-windows-x64.zip.sha256) · [更新记录](CHANGELOG.md)
 
-![深色用量详情](assets/preview-dark.png)
+![双额度任务栏数字条](assets/taskbar-quota-dark.png)　![仅显示周额度](assets/taskbar-weekly-dark.png)
 
-## 安装
+![账号额度概览](assets/combined-quota-light.png)
 
-1. 从 [GitHub Release](https://github.com/CyclicRedundancyCHK/session-model-usage/releases/tag/v0.2.6) 下载 `session-model-usage-v0.2.6-windows-x64.zip`。
-2. 完整解压，保留 `runtime` 及其 `_internal` 文件夹。无需安装 Python。
-3. 双击 `安装插件.cmd`，再从 Windows 开始菜单打开 **Codex 会话用量**。
-4. 工具与 Codex 可以按任意顺序打开。通过官方图标启动 Codex 后，托盘工具会自动连接；关闭 Codex 后工具继续待机，重开后恢复。无需退出当前会话或更换官方图标。
+## 安装或升级
+
+1. 安装 Codex 桌面应用。下载上面的完整 ZIP 并**全部解压**，保留 `runtime` 及其 `_internal` 目录。无需安装 Python。
+2. 双击 **安装插件.cmd**。完成后会自动打开用量助手并检查任务栏显示状态。以后也可以从开始菜单打开 **Codex 会话用量**。不需要重启 Codex。
+3. 点击任务栏的余额数字，或展开 Windows 通知区域的隐藏图标并点击用量助手图标，即可查看额度和 30 天用量。首次读取大量压缩历史时请稍候。
+
+**用 git clone 或 GitHub 的 Source code ZIP 安装**时，同样双击 **安装插件.cmd**。脚本优先使用源码目录 `dist` 下同版本的 ZIP 和校验文件，否则从本仓库的 GitHub Release 下载这两个文件。SHA-256 或组件版本不匹配时停止安装。网络受限时可在其他设备下载完整 ZIP 后离线解压。
+
+**只从 Codex 插件市场导入源码**会加载技能。首次在新会话中说“启动任务栏额度条”，或双击源码目录的 **启动悬浮条.cmd**，即可启动桌面程序。首次启动优先使用已安装的同版本程序，缺少时获取并校验完整包，缓存在 `%LOCALAPPDATA%\CodexSessionUsage\packages` 下。单独查询用量或状态不会触发下载。
+
+**只看到输入栏用量条时**，先检查托盘图标和“额度概览 → 设置 → 任务栏数字条”。空间有限时自动缩小到可容纳的尺寸，最小 70%，空间恢复后还原。全屏、任务栏隐藏或没有安全空位时数字条会收起。安装器会提示具体原因。也可以执行 `.\runtime\session-usage.exe status`，查看 `frontend.healthy`、`frontend.widget_visible` 和 `frontend.widget_display.reason`。缺少 `CodexUsageTray.exe` 时请重新解压完整安装包安装。
 
 安装位置为 `%USERPROFILE%\plugins\session-model-usage`，通过 Codex CLI 注册本项目独立的插件市场，不修改其他插件的市场文件。已有用户双击安装脚本会自动升级：先备份、只停止本插件、保留原市场和快捷方式，注册失败时回滚。备份保留在个人插件目录的 `.session-model-usage-backups` 中。
 
-0.2.4 的安装器使用相对于本插件市场根目录的 `./` 路径。若旧安装留下本产品目录但没有注册记录，再次安装会先备份旧目录，再修复注册并创建快捷方式。已有注册记录按安装目录准确匹配；同一目录对应多个市场或本插件市场指向其他目录时仍停止并保留原文件。无需手工删除个人插件目录。
+安装器使用相对于本插件市场根目录的 `./` 路径。若旧安装留下本产品目录但没有注册记录，再次安装会先备份旧目录，再修复注册并创建快捷方式。已有注册记录按安装目录准确匹配；同一目录对应多个市场或本插件市场指向其他目录时仍停止并保留原文件。无需手工删除个人插件目录。
 
-首次安装后，插件技能在新的 Codex 会话中加载。也可直接打开 `runtime/CodexSessionUsage.exe` 启动伴随程序。
+首次安装后，插件技能在新的 Codex 会话中加载。也可直接打开 `runtime/CodexSessionUsage.exe`。仅安装不启动可执行 `.\Install.ps1 -NoLaunch`。
+
+## 30 天用量怎么算
+
+按本地日期显示今天和之前 29 天。程序流式读取本机 `sessions` 和 `archived_sessions` 中的 `.jsonl` 与 `.jsonl.zst`，按请求发生时间归入对应日期，不把整份文件的累计值算到压缩或归档当天。切换分支前的独立请求也计入活动，已在其他分页出现的同一请求只计一次。单个会话的明细仍沿该会话已验证的历史边界计算。
+
+首次扫描期间显示“活动记录更新中”。历史损坏、缺失或请求时间无法确认时会提示“部分活动记录”，不把无时间的累计差额分摊到某一天。其他电脑的请求和已删除的日志无法从本机恢复。图表中的 token 与来自账号快照的额度百分比分开统计。额度历史优先使用账号快照，前后 5 分钟内同一额度池的会话快照不重复计入。30 天内可能多次重置，“周额度消耗”累计值可以超过 100%。
 
 ## 使用
+
+![深色用量详情](assets/preview-dark.png)
 
 点击任务栏数字条或托盘，查看账号的 5 小时与每周额度、备用额度、重置倒计时和使用节奏。详情页的“会话用量”及托盘菜单显示当前本地会话的模型、推理强度、Fast、输入/输出/缓存/推理分项和子智能体明细。输入栏旁原有悬浮条与完整模型卡片保留。
 
 最近会话菜单打开后，再次点击中间的 Codex 状态区域或点击菜单外部会收起。输入栏 token 明细同样支持再次点击 token 按钮或点击明细外部收起；点击模型/智能体页签、卡片或滚动区域继续操作。弹窗不抢占 Codex 焦点，不吞掉外部点击；关闭后不会被同一次点击重新展开。任务栏悬停卡片沿用当前深浅主题、配色、字体/面板缩放和玻璃偏好，移开鼠标或打开其他详情时收起。
 
-任务栏数字条避开完整通知区域（包括“显示隐藏图标”箭头）及应用按钮；空间不足时自动隐藏。数字条所在屏幕的前台应用进入全屏时收起，退出后恢复，普通最大化继续显示。数字条被其他置顶窗口遮住后，每秒守护会恢复其层级且不抢占焦点；本工具的菜单、额度弹窗或悬停卡片打开时暂停强制抬高，关闭后恢复。验证范围见 `docs/verification.md`。
+任务栏数字条避开完整通知区域（包括“显示隐藏图标”箭头）及应用按钮；空间不足时会临时缩小，仍放不下时自动隐藏。数字条所在屏幕的前台应用进入全屏时收起，退出后恢复，普通最大化继续显示。数字条被其他置顶窗口遮住后，每秒守护会恢复其层级且不抢占焦点；本工具的菜单、额度弹窗或悬停卡片打开时暂停强制抬高，关闭后恢复。验证范围见 `docs/verification.md`。
 
 任务栏辅助功能读取使用可超时终止的隐藏采样进程，失败后自动重试，不阻塞界面心跳。输入栏身份可从当前进程的正常连接、订阅或同步日志恢复，适用于 Codex 长时间运行、启动日志已轮换的情况；会话仍须有明确本地路由。
 
@@ -64,8 +79,6 @@ Windows 上统一的 Codex 会话统计与账号额度工具。结合 [CodexQuot
 输入栏旁展开的会话明细也使用透明玻璃背景，模型和智能体卡片保持半透明。它与托盘共用“柔光玻璃”开关和不透明度，设置变化会自动同步到已展开的明细；文字和数字不会随背景一起变淡。
 
 设置、额度历史和元数据桥接位于 `%LOCALAPPDATA%\CodexSessionUsage`，原有 `%LOCALAPPDATA%\CodexMeter` 设置及额度历史首次使用时复制，旧文件保留。只有用量及窗口状态写入本地桥接，不含对话正文。账号身份由 Codex 自身处理，程序不读取认证文件或显示账号标识；套餐字段由额度接口提供，缺失时隐藏。
-
-![整合版额度页](assets/combined-quota-light.png)
 
 ![整合版会话页](assets/combined-session-light.png)
 
@@ -117,7 +130,7 @@ Windows 上统一的 Codex 会话统计与账号额度工具。结合 [CodexQuot
 
 ## 开发与构建
 
-源码在 `source`，支持 Windows x64、Python 3.13。原生额度组件在 `source/quota_tray`，构建使用 Windows 自带 .NET Framework 4.8 C# 编译器，不需要 Visual Studio 或额外 .NET SDK。
+源码在 `source`，支持 Windows x64、Python 3.13。原生额度组件整合自 [CodexQuotaTray](https://github.com/SYD-Official/CodexQuotaTray)，位于 `source/quota_tray`，构建使用 Windows 自带 .NET Framework 4.8 C# 编译器，不需要 Visual Studio 或额外 .NET SDK。
 
 ```powershell
 python -m venv .venv
@@ -127,7 +140,7 @@ $env:PYTHONPATH = 'source'
 .\.venv\Scripts\python.exe scripts/build_release.py
 ```
 
-构建结果位于 `dist`，包含 Windows ZIP 安装包和 SHA-256 校验文件。脚本使用固定清单组装发布包，并检查敏感文件名、个人路径与非示例会话 UUID。仓库和发行包不包含本机日志、浏览器配置、认证文件、SQLite 索引或开发缓存。
+从源码执行 `python source/main.py launch` 会在缺少原生组件时先本地编译任务栏程序。构建结果位于 `dist`，包含 Windows ZIP 安装包和 SHA-256 校验文件。脚本使用固定清单组装发布包，并检查敏感文件名、个人路径与非示例会话 UUID。仓库和发行包不包含本机日志、浏览器配置、认证文件、SQLite 索引或开发缓存。
 
 ## 兼容范围
 

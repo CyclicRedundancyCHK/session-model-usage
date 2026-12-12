@@ -128,7 +128,10 @@ namespace CodexQuotaTray
             EnsureHoverWeights(buckets.Count);
             DrawText(graphics, T("用量走势", "Usage activity"), 10,
                 new RectangleF(24, 287, 188, 26), _palette.Text, FontStyle.Bold);
-            DrawText(graphics, FormatTokenCount(buckets.Sum(item => item.Tokens)) + " tokens", 10,
+            var total = buckets.Sum(item => item.Tokens);
+            var unknown = _result == null || _result.ActivityStatus == "pending" ||
+                (_result.ActivityStatus == "partial" && total == 0);
+            DrawText(graphics, (unknown ? "--" : FormatTokenCount(total)) + " tokens", 10,
                 new RectangleF(215, 287, 181, 26), _palette.Text, FontStyle.Bold, StringAlignment.Far);
             DrawOverviewRange(graphics, _range5Bounds, ActivityRange.Hours5, T("5小时", "5h"), HoverRange5);
             DrawOverviewRange(graphics, _range24Bounds, ActivityRange.Hours24, T("24小时", "24h"), HoverRange24);
@@ -162,8 +165,9 @@ namespace CodexQuotaTray
                 for (var i = 0; i <= 2; i++) graphics.DrawLine(rule, bounds.Left, bounds.Top + i * bounds.Height / 2, bounds.Right, bounds.Top + i * bounds.Height / 2);
             if (values.Count == 0 || values.All(item => item.Tokens <= 0))
             {
-                DrawText(graphics, _result != null && _result.ActivityStatus == "pending"
-                    ? T("活动记录更新中", "Activity is updating") : T("此时段暂无用量", "No activity in this period"),
+                DrawText(graphics, _result == null || _result.ActivityStatus == "pending"
+                    ? T("活动记录更新中", "Activity is updating") : _result.ActivityStatus == "partial"
+                    ? T("此时段缺少可核对的记录", "Insufficient activity records") : T("此时段暂无用量", "No activity in this period"),
                     9, bounds, _palette.Muted, FontStyle.Regular, StringAlignment.Center);
                 return;
             }

@@ -184,7 +184,11 @@ namespace CodexQuotaTray
             result.ActivityIsRequestBased = true;
             var data = Read(CompanionPaths.FilePath("activity.json"));
             var captured = Number(Get(data, "captured_at"));
-            result.ActivityStatus = captured > Now - 660 && captured <= Now + 2 ? Text(Get(data, "status")) : "pending";
+            // v1 silently omitted compressed logs. Wait for the first new
+            // scan after an upgrade instead of drawing a stale zero baseline.
+            var status = Text(Get(data, "status"));
+            result.ActivityStatus = Number(Get(data, "schema_version")) == 2 && captured > Now - 660 &&
+                captured <= Now + 2 && (status == "complete" || status == "partial") ? status : "pending";
             if (result.ActivityStatus == "pending") return;
             foreach (var row in Rows(Get(data, "samples")))
             {

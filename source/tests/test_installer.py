@@ -27,7 +27,8 @@ class InstallerTests(unittest.TestCase):
         for name in (".codex-plugin", "skills", "scripts", "runtime", "source", "assets", "docs"):
             (root/name).mkdir(parents=True,exist_ok=True)
         (root/".codex-plugin/plugin.json").write_text(json.dumps({"name":"session-model-usage","version":"0.1.1"}))
-        for name in ("session-usage.exe", "CodexSessionUsage.exe"):
+        (root/"runtime/_internal").mkdir(exist_ok=True)
+        for name in ("session-usage.exe", "CodexSessionUsage.exe", "CodexUsageTray.exe", "_internal/python313.dll"):
             (root/"runtime"/name).write_bytes(b"test fixture")
 
     def run_install(self, source=None, returncode=0):
@@ -70,6 +71,19 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"缺少组件"):
             self.run_install()
         self.assertFalse(self.destination.exists())
+
+    def test_missing_or_empty_tray_and_runtime_are_rejected_before_registration(self):
+        for name in ("CodexUsageTray.exe", "_internal/python313.dll"):
+            with self.subTest(name=name):
+                self.seed(self.source)
+                component = self.source / "runtime" / name
+                component.write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, name):
+                    self.run_install()
+                component.unlink()
+                with self.assertRaisesRegex(RuntimeError, name):
+                    self.run_install()
+                self.assertFalse(self.destination.exists())
 
     def test_wrong_plugin_name_is_rejected(self):
         (self.source/".codex-plugin/plugin.json").write_text('{"name":"other"}')

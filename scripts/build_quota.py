@@ -10,7 +10,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'source/quota_tray'
 
-def build(run_tests=True):
+def build(run_tests=True, *, tray_only=False):
     folder = ROOT / '.build/quota'
     folder.mkdir(parents=True, exist_ok=True)
     windows = Path(os.environ.get('WINDIR', 'C:/Windows'))
@@ -30,6 +30,8 @@ def build(run_tests=True):
         if result.returncode: raise RuntimeError(output)
     sources = sorted((SOURCE/'src').glob('*.cs'))
     compile('CodexUsageTray.exe', sources, True)
+    if tray_only:
+        return folder / 'CodexUsageTray.exe'
     libraries = [p for p in sources if p.name != 'Program.cs']
     compile('QuotaParserTests.exe', [*libraries, SOURCE/'tests/ParserTests.cs'])
     compile('IntegrationTests.exe', [*libraries, SOURCE/'tests/IntegrationTests.cs'])
@@ -48,4 +50,4 @@ def build(run_tests=True):
     return folder / 'CodexUsageTray.exe'
 
 if __name__ == '__main__':
-    print(build())
+    print(build(tray_only='--tray-only' in sys.argv))

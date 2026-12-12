@@ -90,6 +90,8 @@ def launch(*, recovery_run_id=None) -> dict:
         if state["running"]:
             request("retry", state["run_id"])
             return state
+        from .companion import require_frontend
+        require_frontend()
         run_id = uuid.uuid4().hex
         process = subprocess.Popen(own_command("supervise", "--run-id", run_id),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, startupinfo=hidden_startup())

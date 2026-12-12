@@ -4,7 +4,9 @@
     [string]$ThreadId = $env:CODEX_THREAD_ID,
     [switch]$MainOnly
 )
-$taskPluginRoot = Split-Path -Parent $PSScriptRoot
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'resolve-package.ps1')
+$taskPluginRoot = Resolve-SessionUsagePackage -Root (Split-Path -Parent $PSScriptRoot) -PreferInstalled -AllowDownload:($Action -eq 'launch')
 $taskExecutable = Join-Path $taskPluginRoot 'runtime\session-usage.exe'
 if (-not (Test-Path -LiteralPath $taskExecutable -PathType Leaf)) {
     throw "未找到插件运行程序：$taskExecutable"

@@ -1203,6 +1203,7 @@ namespace CodexQuotaTray
                     .ToList();
                 foreach (var sample in samples)
                 {
+                    if (sample.CapturedAt > localNow) continue;
                     var local = sample.CapturedAt.ToLocalTime();
                     var hour = new DateTimeOffset(local.Year, local.Month, local.Day, local.Hour, 0, 0, local.Offset);
                     var index = (int)Math.Floor((hour - start).TotalHours);
@@ -1222,6 +1223,7 @@ namespace CodexQuotaTray
                 .ToList();
             foreach (var sample in samples)
             {
+                if (sample.CapturedAt > localNow) continue;
                 var index = (sample.CapturedAt.ToLocalTime().Date - firstDay).Days;
                 if (index >= 0 && index < daily.Count) daily[index].Tokens += sample.Tokens;
             }
